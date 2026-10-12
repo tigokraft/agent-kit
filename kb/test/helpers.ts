@@ -44,7 +44,7 @@ export const have = (p: string) => existsSync(p);
  * A fake `agy` executable: appends its argv (one JSON array per call) to <dir>/calls.jsonl and prints the
  * contents of <dir>/response.json (or response.<n>.json for the n-th call when present) on stdout.
  */
-export function mockAgy(dir: string, response: object | string, exitCode = 0): { bin: string; calls: () => string[][]; respond: (r: object | string) => void } {
+export function mockAgy(dir: string, response: object | string, exitCode = 0): { bin: string; calls: () => string[][]; respond: (r: object | string) => void; side: (script: string) => void } {
   mkdirSync(dir, { recursive: true });
   const bin = join(dir, "agy");
   writeFileSync(
@@ -54,6 +54,7 @@ d="$(dirname "$0")"
 n=$(( $(cat "$d/count" 2>/dev/null || echo 0) + 1 ))
 echo $n > "$d/count"
 bun -e 'console.log(JSON.stringify(process.argv.slice(1)))' -- "$@" >> "$d/calls.jsonl"
+if [ -f "$d/side.sh" ]; then sh "$d/side.sh"; fi
 if [ -f "$d/response.$n.json" ]; then cat "$d/response.$n.json"; else cat "$d/response.json"; fi
 exit ${exitCode}
 `,
@@ -64,6 +65,8 @@ exit ${exitCode}
   return {
     bin,
     respond,
+    /** Shell script run by the fake agy in its cwd before answering (to simulate file edits). */
+    side: (script: string) => writeFileSync(join(dir, "side.sh"), script),
     calls: () => (existsSync(join(dir, "calls.jsonl")) ? readFileSync(join(dir, "calls.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []),
   };
 }
