@@ -75,6 +75,30 @@ describe("put / get / delete", () => {
     expect(b.updated).toBe("2026-02-01T00:00:00.000Z");
   });
 
+  test("update keeps omitted tags/paths, replaces given ones and recomputes hashes", () => {
+    write(join(sb.repo, "a.txt"), "v1");
+    write(join(sb.repo, "b.txt"), "other");
+    const first = store.put({ type: "note", title: "K", body: "x", tags: ["t1", "t2"], paths: ["a.txt", "b.txt"] });
+    writeFileSync(join(sb.repo, "a.txt"), "v2");
+    expect(store.stale()[0].problems).toEqual([{ path: "a.txt", state: "changed" }]);
+    // no tags/paths given: both kept, hashes refreshed from the current files (clears the stale mark)
+    const kept = store.put({ type: "note", title: "K", body: "y", id: first.id });
+    expect(kept.tags).toEqual(["t1", "t2"]);
+    expect(kept.paths).toEqual(["a.txt", "b.txt"]);
+    expect(kept.hashes).toEqual({
+      "a.txt": createHash("sha1").update("v2").digest("hex").slice(0, 10),
+      "b.txt": createHash("sha1").update("other").digest("hex").slice(0, 10),
+    });
+    expect(kept.hashes).not.toEqual(first.hashes);
+    expect(store.stale()).toEqual([]);
+    // given values replace the old ones, and hashes follow the new paths
+    const replaced = store.put({ type: "note", title: "K", body: "z", id: first.id, tags: ["t3"], paths: ["b.txt"] });
+    expect(replaced.tags).toEqual(["t3"]);
+    expect(replaced.paths).toEqual(["b.txt"]);
+    expect(Object.keys(replaced.hashes ?? {})).toEqual(["b.txt"]);
+    expect(store.load().length).toBe(1);
+  });
+
   test("delete reports deleted and missing ids", () => {
     const a = store.put({ type: "note", title: "A", body: "x" });
     store.put({ type: "note", title: "B", body: "x" });
