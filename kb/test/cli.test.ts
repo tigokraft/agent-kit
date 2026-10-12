@@ -1,0 +1,64 @@
+import { expect, test } from "bun:test";
+import { join } from "node:path";
+import { HELP, parseArgs } from "../src/cli.ts";
+import { REAL, copyKb, have, sandbox } from "./helpers.ts";
+
+const cli = join(import.meta.dir, "../src/cli.ts");
+async function kb(sb: ReturnType<typeof sandbox>, args: string[], stdin?: string) {
+  const p = Bun.spawn(["bun", cli, ...args], { cwd: sb.repo, env: { ...process.env, ...sb.env }, stdin: stdin === undefined ? "ignore" : new Response(stdin), stdout: "pipe", stderr: "pipe" });
+  const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+  return { out, err, code };
+}
+
+test("parseArgs: value flags, boolean flags, = syntax, positionals", () => {
+  expect(parseArgs(["bootstrap", "--force", "--model", "m", "--concurrency=4", "--repo", "/x"])).toEqual({
+    cmd: "bootstrap",
+    pos: [],
+    flags: { force: true, model: "m", concurrency: "4", repo: "/x" },
+  });
+  expect(parseArgs(["search", "two", "words", "--limit", "3"]).pos).toEqual(["two", "words"]);
+});
+
+test("--help prints the usage text", async () => {
+  const sb = sandbox();
+  const r = await kb(sb, ["--help"]);
+  expect(r.out.trim()).toBe(HELP);
+  expect(HELP).toContain("kb sync                                                             commit + pull + push ~/.kb/global");
+});
+
+test("put reads the body from stdin and prints saved [scope] id", async () => {
+  const sb = sandbox();
+  const r = await kb(sb, ["put", "--type", "gotcha", "--title", "A trap", "--tags", "x,y", "--paths", "a.txt"], "- bullet one\n- bullet two\n");
+  expect(r.out.trim()).toBe("saved [repo] gotcha-a-trap");
+  const g = await kb(sb, ["get", "gotcha-a-trap"]);
+  expect(g.out).toContain("[repo] gotcha-a-trap · gotcha · A trap [STALE: a.txt (missing)]\ntags: x, y | paths: a.txt | updated: ");
+  expect(g.out).toContain(" by cli\n- bullet one\n- bullet two");
+  const gl = await kb(sb, ["put", "--type", "note", "--title", "G", "--scope", "global"], "- x");
+  expect(gl.out.trim()).toBe("saved [global] note-g");
+});
+
+test("put without required flags prints the usage and fails", async () => {
+  const sb = sandbox();
+  const r = await kb(sb, ["put", "--type", "note"], "body");
+  expect(r.code).toBe(1);
+  expect(r.err.trim()).toBe("usage: echo <body> | kb put --type <t> --title <t> [--tags a,b] [--paths x,y] [--id id] [--scope global]");
+});
+
+test("search output omits the type (CLI format) and get reports missing ids", async () => {
+  const sb = sandbox();
+  await kb(sb, ["put", "--type", "decision", "--title", "Use bun", "--tags", "t"], "- bun it is");
+  const s = await kb(sb, ["search", "bun"]);
+  expect(s.out).toMatch(/^\[repo\] decision-use-bun · Use bun\n  - bun it is/);
+  expect((await kb(sb, ["get", "nope"])).code).toBe(1);
+});
+
+test.skipIf(!have(REAL.meta))("search against a copy of the real TarnFS KB", async () => {
+  const sb = sandbox();
+  copyKb(REAL.meta, sb.repo);
+  const r = await kb(sb, ["search", "trash", "folders"]);
+  expect(r.code).toBe(0);
+  expect(r.out.split("\n").filter((l) => l.startsWith("[repo]")).length).toBeGreaterThan(0);
+  expect(r.out).toContain("trash");
+  const reindex = await kb(sb, ["reindex"]);
+  expect(reindex.out).toMatch(/reindexed \[repo\] 106 entries/);
+});
