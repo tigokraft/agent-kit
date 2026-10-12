@@ -153,7 +153,7 @@ export async function bootstrap(opts: BootstrapOptions = {}): Promise<{ summariz
     }
   };
   await Promise.all(Array.from({ length: Math.max(1, opts.concurrency ?? 3) }, worker));
-  await writeMap({ repo: opts.repo, model });
+  tokens += await writeMap({ repo: opts.repo, model });
   log(`done: ${summarized} summarized, ${failed} failed, ~${tokens} agy tokens`);
   return { summarized, failed, tokens };
 }
@@ -168,7 +168,7 @@ const MAP_SCHEMA = {
   required: ["title", "tags", "body"],
 };
 
-export async function writeMap(opts: { repo?: string; model?: string } = {}): Promise<void> {
+export async function writeMap(opts: { repo?: string; model?: string } = {}): Promise<number> {
   const store = openKb(opts.repo).repo;
   if (!store?.root) throw new Error("not inside a repo (use --repo <path>)");
   const present = MANIFESTS.filter((m) => existsSync(join(store.root!, m)));
@@ -195,6 +195,7 @@ export async function writeMap(opts: { repo?: string; model?: string } = {}): Pr
   const res = await agyJson<{ title: string; tags: string[]; body: string }>(prompt, MAP_SCHEMA, { model: opts.model });
   store.put({ type: "map", id: "map-repo", title: res.data.title, tags: res.data.tags, paths: present, body: res.data.body, author: "agy-bootstrap" });
   log("map-repo written");
+  return res.tokens.input + res.tokens.output;
 }
 
 // ---- extract lessons from a Claude Code transcript ------------------------------------------
@@ -342,9 +343,12 @@ export function sync(dir: string = kbHomeGlobal()): void {
     log("no remote configured: skipping pull/push");
     return;
   }
-  const pull = git(dir, "pull", "--rebase", "-q");
-  if (pull.status !== 0) log(`pull: ${(pull.stderr || pull.stdout).trim()}`);
-  const push = git(dir, "push", "-q");
+  const hasUpstream = git(dir, "rev-parse", "--abbrev-ref", "@{u}").status === 0;
+  if (hasUpstream) {
+    const pull = git(dir, "pull", "--rebase", "-q");
+    if (pull.status !== 0) log(`pull: ${(pull.stderr || pull.stdout).trim()}`);
+  }
+  const push = hasUpstream ? git(dir, "push", "-q") : git(dir, "push", "-q", "-u", "origin", "HEAD");
   log(push.status === 0 ? "pushed" : `push: ${(push.stderr || push.stdout).trim()}`);
 }
 
