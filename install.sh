@@ -24,7 +24,9 @@ agy mcp add kb "$BUN" "$SERVER" >/dev/null
 # Headless agy auto-denies MCP calls unless allowed; syntax is mcp(<server>/<tool>).
 AGY_SETTINGS="$HOME/.gemini/antigravity-cli/settings.json"
 [ -f "$AGY_SETTINGS" ] || echo '{}' > "$AGY_SETTINGS"
-jq '.permissions //= {} | .permissions.allow = ((.permissions.allow // []) + ["mcp(kb/*)"] | unique)' \
+# Reviews need read_file; agy rejects wildcards, so allow the code root (the kit's parent dir).
+CODE_ROOT="$(dirname "$KIT")"
+jq --arg rf "read_file($CODE_ROOT)" '.permissions //= {} | .permissions.allow = ((.permissions.allow // []) + ["mcp(kb/*)", $rf] | unique)' \
   "$AGY_SETTINGS" > "$AGY_SETTINGS.tmp" && mv "$AGY_SETTINGS.tmp" "$AGY_SETTINGS"
 
 echo "• hooks → $SETTINGS"
