@@ -30,7 +30,8 @@ export function scratchDir(): string {
 
 /**
  * Run one prompt through `agy -p`, expecting {status, response, structured_output, usage} on stdout.
- * Throws unless status is "SUCCESS" and structured_output is present. All flags go BEFORE -p.
+ * Falls back to JSON in the response text when structured_output is missing; throws (with what agy did say)
+ * unless status is "SUCCESS" and one of the two holds an object. All flags go BEFORE -p.
  */
 export async function agyJson<T>(prompt: string, schema: object, opts: AgyJsonOptions = {}): Promise<AgyJsonResult<T>> {
   const args = [
@@ -55,11 +56,41 @@ export async function agyJson<T>(prompt: string, schema: object, opts: AgyJsonOp
   } catch {
     throw new Error(`agy exit ${code}: ${(err || out).slice(0, 500)}`);
   }
-  if (res.status !== "SUCCESS" || !res.structured_output) {
+  if (res.status !== "SUCCESS") {
     throw new Error(`agy ${res.status ?? "error"}: ${String(res.response ?? err).slice(0, 500)}`);
   }
+  const data = res.structured_output ?? jsonFromText(res.response);
+  if (!data) throw new Error(`agy SUCCESS without structured_output: ${describe(res, err)}`);
   return {
-    data: res.structured_output as T,
+    data: data as T,
     tokens: { input: res.usage?.input_tokens ?? 0, output: res.usage?.output_tokens ?? 0 },
   };
+}
+
+/** The JSON object in a free-text response (bare or in a ``` fence), or null. */
+export function jsonFromText(text: unknown): object | null {
+  if (typeof text !== "string") return null;
+  const fenced = text.match(/```(?:json)?\s*\n([\s\S]*?)\n?```/);
+  const candidates = [text.trim(), fenced?.[1], text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1)];
+  for (const c of candidates) {
+    if (!c) continue;
+    try {
+      const v = JSON.parse(c);
+      if (v && typeof v === "object" && !Array.isArray(v)) return v;
+    } catch {}
+  }
+  return null;
+}
+
+/** One line with what agy did say, so a failure shows its cause instead of an empty "agy SUCCESS:". */
+function describe(res: any, err: string): string {
+  const parts: string[] = [];
+  if (res.conversation_id) parts.push(`conversation ${res.conversation_id}`);
+  const denied = [...new Set((res.denied_actions ?? []).map((d: any) => d.display_name || d.action || "?"))];
+  if (denied.length) parts.push(`denied ${denied.join(", ")}`);
+  parts.push(`response ${JSON.stringify(String(res.response ?? "").slice(0, 300))}`);
+  if (err.trim()) parts.push(`stderr ${JSON.stringify(err.trim().slice(0, 300))}`);
+  const { response: _r, usage: _u, conversation_id: _c, status: _s, ...rest } = res;
+  if (Object.keys(rest).length) parts.push(`other ${JSON.stringify(rest).slice(0, 300)}`);
+  return parts.join("; ");
 }

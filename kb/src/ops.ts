@@ -147,7 +147,7 @@ export async function bootstrap(opts: BootstrapOptions = {}): Promise<{ summariz
         }
       } catch (e) {
         failed += batch.length;
-        log(`batch failed: ${(e as Error).message.split("\n")[0]}`);
+        log(`batch failed (${batch.join(", ")}): ${(e as Error).message.replace(/\s*\n\s*/g, " ")}`);
       }
       log(`batch ${++done}/${batches.length}: ${batch.length} files`);
     }
