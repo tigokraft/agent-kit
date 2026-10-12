@@ -1,0 +1,99 @@
+# agent-kit
+
+Agent tooling for Claude Code and Antigravity (`agy`), built on bun + TypeScript.
+
+| Part | What it is |
+| --- | --- |
+| `kb/` | Shared AI knowledge base: MCP server (`kb`), `kb` CLI, SessionEnd extraction hook. Saves tokens: agents search the KB before reading files. |
+| `bin/agy-run.ts` | Runs a brief through headless agy and prints a compact report (`agy-run`). |
+| `hooks/orchestrate-guard.ts` | Claude Code hook that keeps the main session from editing files while orchestrator mode is on. |
+| `skills/orchestrate`, `skills/orchestrate-off` | The orchestrator workflow and its user-only off switch. |
+| `agents/coder.md` | Sonnet worker the orchestrator delegates single briefs to. |
+| `install.sh` | Idempotent installer that links all of the above into Claude Code and agy. |
+
+## Install
+
+Needs `bun`, `jq`, `claude` and `agy` on PATH, and an existing `~/.claude/settings.json` (the installer backs it up to `settings.json.bak-agent-kit`).
+
+```sh
+./install.sh
+```
+
+It installs the kb dependencies, writes the `kb` and `agy-run` launchers to `~/.local/bin`, registers the `kb` MCP server with Claude Code and agy (plus the agy permission rules `mcp(kb/*)` and `read_file(<parent of this checkout>)`), merges the four hooks into `~/.claude/settings.json`, symlinks the skills and the `coder` agent into `~/.claude`, adds a KB section to `~/.gemini/GEMINI.md`, and creates/syncs the global KB in `~/.kb/global`. Restart Claude Code afterwards.
+
+## Knowledge base
+
+Each repo keeps `.kb/kb.jsonl` (committed); one global KB lives in `~/.kb/global` (a git repo, push it to a private remote to share it). One JSON object per line, sorted by id, keys in this order, empty `tags`/`paths`/`hashes` omitted:
+
+```json
+{"id":"gotcha-x","type":"gotcha","title":"...","tags":["a"],"paths":["src/x.ts"],"hashes":{"src/x.ts":"63afd6b7dd"},"author":"coder","updated":"2026-10-12T10:39:03.795Z","body":"- terse bullets"}
+```
+
+`hashes` holds the first 10 hex chars of the sha1 of each linked file at write time. An entry is **stale** when a linked file is gone (`missing`) or its current hash differs (`changed`). Directories are never "changed". `.kb/.gitignore` ignores `index.db*` and `.lock`; `.kb/.gitattributes` sets `kb.jsonl merge=union`. The SQLite FTS5 index (`.kb/index.db`, porter stemming) is disposable and rebuilt whenever `kb.jsonl` changes.
+
+The repo KB is the one of the git repo containing the working directory (or the `repo` argument), so a nested repo such as `server/` has its own `.kb`. Entry types: `map file arch decision convention lesson gotcha note todo`. Default id: `<type>-<slug(title)>` (60 chars) or `file-<slug(path)>` for a single-path file entry.
+
+### MCP tools (server `kb`)
+
+| Tool | Does |
+| --- | --- |
+| `kb_map` | Repo overview + `id: title` index grouped by type, STALE marks. `scope`, `repo`. |
+| `kb_search` | Full-text search (keywords, any order) + `type`, `tags` (all must match), `path` (file or directory), `limit` (default 10, per scope), `scope`. Returns ids + snippets. |
+| `kb_get` | Full entries by `ids`. |
+| `kb_put` | Create/update (`type`, `title`, `body` required; same `id` = update; default scope repo, global outside a repo). Computes `hashes` from `paths`. |
+| `kb_delete` | Delete entries by `ids`. |
+| `kb_stale` | Repo entries whose linked files changed or disappeared. |
+
+Check the server: `bun kb/scripts/list-tools.ts`.
+
+### CLI (`kb`)
+
+```
+kb bootstrap [--force] [--model m] [--concurrency n] [--repo path]   summarize repo files via agy into .kb/
+kb refresh                                                          same, only new/stale files
+kb map                                                              rebuild the repo overview entry
+kb extract <transcript.jsonl> [--force]                             pull lessons/decisions from a Claude session via agy
+echo <body> | kb put --type t --title t [--tags a,b] [--paths x,y] [--scope global]
+kb search <query> | kb get <id...> | kb stale | kb reindex
+kb sync                                                             commit + pull + push ~/.kb/global
+```
+
+The SessionEnd hook runs `kb extract <transcript>` detached; progress goes to `~/.kb/logs/extract.log`, processed transcripts to `~/.kb/state/extracted.json`.
+
+## agy-run
+
+```sh
+agy-run [--model m] [--dir path] [--worktree name] [--continue <conversation_id>] [--timeout s] < brief
+agy-run --review [--base ref] [--no-diff] < what-to-review
+```
+
+Code mode runs agy with `--mode accept-edits` (edits only, it cannot run commands); `--worktree name` works in `<repo>/.worktrees/name` on branch `agy/name`. Review mode is read-only (`--mode plan`) and appends `git diff HEAD` (or `git diff <base>`) unless `--no-diff`. Output:
+
+```
+STATUS: ok · code · gemini-3.8-flash-high · 65s · agy tokens in 149341 out 35697
+CONVERSATION: <id>  (follow-up: agy-run --continue <id> [--worktree name])
+WORKTREE: .worktrees/name (branch agy/name)
+CHANGED (2):
+ README.md | 54 +++...
+ docker-compose.yml (new, 46 lines)
+
+SUMMARY: ... / FILES: ... / QUESTIONS: ... / NOTES: ...
+```
+
+Exit codes: 0 ok, 1 agy failed (hand the brief to `coder`), 2 usage error. Defaults: model `gemini-3.8-flash-high` (`AGY_RUN_MODEL`), timeout 900 s.
+
+## Orchestrator mode
+
+`/orchestrate` (skill) makes the main session plan, ask, delegate (`agy-run` or `coder` subagents), verify and record knowledge instead of coding. The guard hook enforces it: loading the `orchestrate` skill switches it on (state file `~/.kb/state/orchestrate/<session_id>`), the user's `/orchestrate-off` switches it off, and while on, `PreToolUse` denies `Edit`/`Write`/`MultiEdit`/`NotebookEdit` and shell writes to files (redirects, `rm`, `mv`, `cp`, `tee`, `sed -i`, `git apply`, inline `python -c`/`node -e` writers, ...) in the main session only. Subagent calls carry `agent_id` and are never touched. Heredoc bodies (agy briefs) are data, so `<`, `>` and `->` inside them are fine.
+
+Commits during orchestrated work are granular, one line, Conventional Commits; workers push to `wip/<step>`, main is pushed only after the orchestrator verified the step.
+
+## Tests
+
+```sh
+cd kb && bun install && bun test
+```
+
+Covers the store (byte-identical round trip on copies of the real `kb.jsonl` files when present under `~/dev/TarnFS` and `~/.kb/global`), FTS search, put/get/delete, stale detection, the MCP server over stdio, the CLI, bootstrap/extract/sync with a fake `agy`, the guard (main vs subagent, on/off, shell write detection), and `agy-run` (arguments, report format, failures) with a fake `agy`.
+
+Environment: `KB_HOME` (default `~/.kb`), `KB_GLOBAL_DIR`, `KB_AGY_MODEL` (default `gemini-3.8-flash-medium`), `AGY_BIN`, `AGY_RUN_MODEL`.
