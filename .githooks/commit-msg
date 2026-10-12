@@ -1,0 +1,76 @@
+#!/bin/sh
+# TarnFS commit-msg hook (canonical copy lives in the meta repo: TarnFS/tarnfs).
+# Copies in every TarnFS repo must stay identical.
+#
+# Rule: exactly ONE line, Conventional Commits, <= 72 chars, no body,
+# no trailers, never any Co-Authored-By / AI attribution.
+
+msg_file=$1
+
+fail() {
+  {
+    echo "commit-msg: rejected - $1"
+    echo
+    echo "Rules:"
+    echo "  - exactly ONE non-empty line (no body, no trailers)"
+    echo "  - format: type(scope): summary   (scope optional, '!' allowed before ':')"
+    echo "  - types: feat fix refactor perf test docs build ci chore style revert"
+    echo "  - summary: lowercase imperative start, no trailing period"
+    echo "  - whole line <= 72 characters"
+    echo "  - never a Co-Authored-By line or any AI attribution"
+    echo
+    echo "Example: feat(store): add content-addressed chunk writer"
+  } >&2
+  exit 1
+}
+
+if [ -z "$msg_file" ] || [ ! -f "$msg_file" ]; then
+  echo "commit-msg: usage: commit-msg <message-file>" >&2
+  exit 1
+fi
+
+# Drop everything from the scissors line on, drop '#' comment lines,
+# strip trailing whitespace, drop blank lines.
+content=$(
+  awk '
+    /^# ------------------------ >8 ------------------------/ { exit }
+    /^#/ { next }
+    { print }
+  ' "$msg_file" | sed -e 's/[[:space:]]*$//' | grep -v '^$'
+)
+
+if [ -z "$content" ]; then
+  fail "empty commit message"
+fi
+
+if printf '%s\n' "$content" | grep -qi 'co-authored-by'; then
+  fail "Co-Authored-By is not allowed (no trailers, no AI attribution)"
+fi
+
+lines=$(printf '%s\n' "$content" | wc -l | tr -d ' ')
+if [ "$lines" -ne 1 ]; then
+  fail "message must be a single line, found $lines non-empty lines"
+fi
+
+line=$content
+
+# Git-generated subjects are accepted as-is (they may legitimately be long).
+case $line in
+  "Merge "*|'Revert "'*|"fixup! "*|"squash! "*|"amend! "*)
+    exit 0
+    ;;
+esac
+
+if [ "${#line}" -gt 72 ]; then
+  fail "line is ${#line} characters, maximum is 72"
+fi
+
+case $line in
+  *.) fail "summary must not end with a period" ;;
+esac
+
+if ! printf '%s\n' "$line" | grep -Eq '^(feat|fix|refactor|perf|test|docs|build|ci|chore|style|revert)(\([a-z0-9][a-z0-9-]*\))?!?: [a-z0-9].*$'; then
+  fail "does not match 'type(scope): lowercase summary'"
+fi
+
+exit 0
