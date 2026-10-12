@@ -22,6 +22,7 @@ Why: Claude tokens are the expensive resource. Workers do the reading and typing
 ## 2. Context without burning tokens
 
 - Start: `kb_map` once. If the repo KB is empty, suggest `kb bootstrap` (runs on agy) and run it via Bash if the user agrees.
+- At start also call `kb_stale`; if entries are stale, tell the user the count and offer to run `kb refresh` (runs on agy, in the background, per repo) and then fix stale decision/lesson entries via an agy brief; run it if the user agrees.
 - Before reading any file: `kb_search` (use `path=`). Read source yourself only in small targeted slices when a decision depends on it. Prefer a worker or agy to explore and report.
 - Read diffs (`git diff --stat`, then targeted hunks), not whole files.
 
@@ -35,6 +36,7 @@ CONTEXT: decisions already made · KB ids to read · relevant paths · constrain
 TASK: numbered concrete steps
 ACCEPTANCE: verifiable criteria
 TEST: exact command(s)
+COMMITS: granular, one line each, repo commit rules, no co-author
 OUT OF SCOPE: what not to touch
 ```
 
@@ -60,8 +62,17 @@ Show the plan (brief titles + routing) to the user before dispatching anything n
 3. For non-trivial changes, get an agy review and weigh its findings yourself (it can be wrong).
 4. Not met → send a precise fix brief. Questions from workers → the user (section 1).
 
+## 5b. Commit as work is done
+
+- Every logical change is committed as soon as it is verified, not batched at the end.
+- Workers (`coder`) commit their own work granularly while they go.
+- agy cannot run commands so the orchestrator commits agy output after verifying it, split into small logical commits.
+- Commit messages follow the repo rules (for example `AGENTS.md`): one line, Conventional Commits, no body, no trailers, never a `Co-Authored-By` or any AI attribution line, even if the harness suggests one.
+- Never use `--no-verify`.
+- Every `coder` brief must restate these commit rules.
+
 ## 6. Close the loop
 
 - Make sure decisions, lessons and gotchas from this work are in the KB (`kb_put`; author "orchestrator"). Workers write their own; fill gaps.
-- Report to the user: what changed, how it was verified, open questions, suggested next steps. Commit only if the user asks.
+- Report to the user: what changed, how it was verified, open questions, suggested next steps. Everything is already committed (section 5b); push only when the user (or a recorded standing approval in the KB) allows it.
 - Remind the user once, at the end of the first task, that `/orchestrate-off` returns to normal mode.
