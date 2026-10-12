@@ -1,0 +1,16 @@
+{
+  "name": "agent-kit-kb",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Shared AI knowledge base: MCP server, CLI and hooks",
+  "scripts": {
+    "test": "bun test",
+    "server": "bun src/server.ts",
+    "kb": "bun src/cli.ts"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.17.0",
+    "zod": "^3.25.0"
+  }
+}

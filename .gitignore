@@ -1,0 +1,4 @@
+node_modules/
+.worktrees/
+.claude/
+.DS_Store
