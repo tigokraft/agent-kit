@@ -1,0 +1,199 @@
+import { beforeEach, describe, expect, test } from "bun:test";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { DENY_EDIT, DENY_SHELL, bashWritesFiles, denyOutput, handle, isOn, splitHeredocs, type HookInput } from "../../hooks/orchestrate-guard.ts";
+import { tmp } from "./helpers.ts";
+
+const guard = join(import.meta.dir, "../../hooks/orchestrate-guard.ts");
+let dir: string;
+beforeEach(() => {
+  dir = tmp("guard-");
+});
+
+const S = "11111111-2222-3333-4444-555555555555";
+const pre = (tool_name: string, tool_input: object, extra: Partial<HookInput> = {}): HookInput => ({
+  hook_event_name: "PreToolUse",
+  session_id: S,
+  tool_name,
+  tool_input: tool_input as Record<string, unknown>,
+  ...extra,
+});
+const turnOn = () => handle({ hook_event_name: "PostToolUse", session_id: S, tool_name: "Skill", tool_input: { skill: "orchestrate" } }, dir);
+
+describe("mode switching", () => {
+  test("off by default: nothing is denied", () => {
+    expect(handle(pre("Write", { file_path: "/x" }), dir)).toBeNull();
+    expect(handle(pre("Bash", { command: "rm -rf x" }), dir)).toBeNull();
+  });
+
+  test("the orchestrate Skill (PostToolUse) switches the session on and stores an ISO timestamp", () => {
+    turnOn();
+    expect(isOn(S, dir)).toBe(true);
+    expect(readFileSync(join(dir, S), "utf8")).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/);
+    expect(isOn("another-session", dir)).toBe(false);
+  });
+
+  test("other skills, other tools and subagent calls do not switch it on", () => {
+    handle({ hook_event_name: "PostToolUse", session_id: S, tool_name: "Skill", tool_input: { skill: "orchestrate-off" } }, dir);
+    handle({ hook_event_name: "PostToolUse", session_id: S, tool_name: "Bash", tool_input: { skill: "orchestrate" } }, dir);
+    handle({ hook_event_name: "PostToolUse", session_id: S, agent_id: "a1", tool_name: "Skill", tool_input: { skill: "orchestrate" } }, dir);
+    expect(isOn(S, dir)).toBe(false);
+    handle({ hook_event_name: "PostToolUse", session_id: S, tool_name: "Skill", tool_input: { skill: "/orchestrate" } }, dir);
+    expect(isOn(S, dir)).toBe(true);
+  });
+
+  test("/orchestrate-off (UserPromptSubmit) switches it off; other prompts do not", () => {
+    turnOn();
+    handle({ hook_event_name: "UserPromptSubmit", session_id: S, prompt: "please /orchestrate-off" }, dir);
+    expect(isOn(S, dir)).toBe(true);
+    handle({ hook_event_name: "UserPromptSubmit", session_id: S, prompt: "hello" }, dir);
+    expect(isOn(S, dir)).toBe(true);
+    handle({ hook_event_name: "UserPromptSubmit", session_id: S, prompt: "  /orchestrate-off" }, dir);
+    expect(isOn(S, dir)).toBe(false);
+    expect(existsSync(join(dir, S))).toBe(false);
+  });
+
+  test("unsafe session ids never touch the filesystem", () => {
+    handle({ hook_event_name: "PostToolUse", session_id: "../evil", tool_name: "Skill", tool_input: { skill: "orchestrate" } }, dir);
+    expect(isOn("../evil", dir)).toBe(false);
+  });
+});
+
+describe("PreToolUse in the main session", () => {
+  beforeEach(turnOn);
+
+  test("denies Edit, Write, MultiEdit and NotebookEdit", () => {
+    for (const t of ["Edit", "Write", "MultiEdit", "NotebookEdit"]) expect(handle(pre(t, { file_path: "/p/a.ts" }), dir)).toBe(DENY_EDIT);
+  });
+
+  test("allows reads and other tools", () => {
+    for (const t of ["Read", "Grep", "Glob", "Agent", "Skill"]) expect(handle(pre(t, {}), dir)).toBeNull();
+  });
+
+  test("subagents (agent_id present) are unaffected", () => {
+    expect(handle(pre("Write", { file_path: "/p/a.ts" }, { agent_id: "agent-1", agent_type: "coder" }), dir)).toBeNull();
+    expect(handle(pre("Bash", { command: "echo x > f" }, { agent_id: "agent-1" }), dir)).toBeNull();
+  });
+
+  test("turning the mode off lifts the denial", () => {
+    handle({ hook_event_name: "UserPromptSubmit", session_id: S, prompt: "/orchestrate-off" }, dir);
+    expect(handle(pre("Write", { file_path: "/p/a.ts" }), dir)).toBeNull();
+  });
+
+  test("Bash writes are denied, reads are not", () => {
+    expect(handle(pre("Bash", { command: "echo hi > notes.txt" }), dir)).toBe(DENY_SHELL);
+    expect(handle(pre("Bash", { command: "git status --short" }), dir)).toBeNull();
+  });
+});
+
+describe("bashWritesFiles", () => {
+  const denied = [
+    "echo hi > f.txt",
+    "echo hi>f.txt",
+    "cat a >> b",
+    "cat <<EOF > f\nx\nEOF",
+    "ls &> out.log",
+    "printf x >| f",
+    "cargo test 2> errors.log",
+    "rm -rf build",
+    "cd x && touch y",
+    "mv a b",
+    "cp a b",
+    "mkdir -p src/new",
+    "ln -s a b",
+    "echo a | tee b",
+    "sed -i '' 's/a/b/' f",
+    "sed -i.bak s/a/b/ f",
+    "perl -pi -e 's/a/b/' f",
+    "git apply p.diff",
+    "git -C server am < p.mbox",
+    "git checkout -- src/a.ts",
+    "git restore src/a.ts",
+    "find . -name '*.orig' -delete",
+    "find . -name x -exec rm {} \;",
+    `python3 -c "open('x','w').write('1')"`,
+    `python -c "from pathlib import Path; Path('x').write_text('1')"`,
+    `node -e "require('fs').writeFileSync('x','1')"`,
+    `bun -e 'await Bun.write("x","1")'`,
+    "python3 - <<'EOF'\nopen('a','w').write('x')\nEOF",
+    "bash -c 'echo hi > f'",
+    "dd if=/dev/zero of=file bs=1 count=1",
+    "curl -o out.bin https://example.com",
+    "FOO=1 sudo rm x",
+    "if true; then rm x; fi",
+    "ls | xargs rm",
+  ];
+  const allowed = [
+    "git status --short",
+    "git commit -m \"feat(x): y\"",
+    "git add -A && git commit -m 'fix: z'",
+    "git -C server merge --ff-only worktree-agent-1",
+    "git diff --stat | head -20",
+    "git log --oneline > /dev/null",
+    "kb get decision-x | head",
+    "cargo test 2>&1 | tail -5",
+    "ls >/dev/null 2>&1",
+    "ls 2>/dev/null",
+    "echo done >&2",
+    "echo \"a > b\"",
+    "echo 'x > y'",
+    "grep -n 'a>b' src/f.ts",
+    "awk '$1 > 5' data.txt",
+    "bun test",
+    "cat file.txt",
+    "ls -la && pwd",
+    "tee",
+    "sed -n '1,5p' f",
+    "python3 -c \"print(open('x').read())\"",
+    "python3 - <<'EOF'\nprint(1)\nEOF",
+    "node -e \"console.log(1)\"",
+    "curl -s https://example.com | head",
+    "diff <(sort a) <(sort b)",
+    "[ -f x ] && echo yes",
+    "wc -l < file",
+  ];
+  for (const c of denied) test(`denies: ${c.split("\n")[0]}`, () => expect(bashWritesFiles(c)).toBe(true));
+  for (const c of allowed) test(`allows: ${c.split("\n")[0]}`, () => expect(bashWritesFiles(c)).toBe(false));
+
+  test("heredoc briefs for agy-run may contain < and > (known bug of the old guard)", () => {
+    const cmd = "cd server && agy-run --worktree docker <<'EOF'\nGOAL: use <button type=button> -> then `a > b` and 2>&1\nCONTEXT: x >> y\nEOF";
+    expect(bashWritesFiles(cmd)).toBe(false);
+    expect(bashWritesFiles("kb put --type note --title t <<'EOF'\n- a -> b\n- <tag>\nEOF")).toBe(false);
+  });
+
+  test("a write after the heredoc is still caught", () => {
+    expect(bashWritesFiles("cat <<'EOF'\nhello\nEOF\necho x > out")).toBe(true);
+  });
+
+  test("splitHeredocs separates body from command", () => {
+    const r = splitHeredocs("cat <<-X\n\tbody\nX\nls");
+    expect(r.text).toBe("cat <<-X\nls");
+    expect(r.heredocs[0].body).toBe("\tbody");
+  });
+});
+
+describe("hook process", () => {
+  async function run(input: object) {
+    const p = Bun.spawn(["bun", guard], { env: { ...process.env, KB_HOME: dir }, stdin: new Response(JSON.stringify(input)), stdout: "pipe", stderr: "pipe" });
+    return { out: (await new Response(p.stdout).text()).trim(), code: await p.exited };
+  }
+
+  test("end to end: on, deny in main, allow in subagent, off", async () => {
+    expect((await run({ hook_event_name: "PostToolUse", session_id: S, tool_name: "Skill", tool_input: { skill: "orchestrate" } })).out).toBe("");
+    const denied = await run({ hook_event_name: "PreToolUse", session_id: S, tool_name: "Write", tool_input: { file_path: "/x" } });
+    expect(denied.code).toBe(0);
+    expect(JSON.parse(denied.out)).toEqual({
+      hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: DENY_EDIT },
+    });
+    expect(denied.out).toBe(denyOutput(DENY_EDIT));
+    expect((await run({ hook_event_name: "PreToolUse", session_id: S, agent_id: "a", tool_name: "Write", tool_input: {} })).out).toBe("");
+    await run({ hook_event_name: "UserPromptSubmit", session_id: S, prompt: "/orchestrate-off" });
+    expect((await run({ hook_event_name: "PreToolUse", session_id: S, tool_name: "Write", tool_input: {} })).out).toBe("");
+  });
+
+  test("garbage input never blocks (exit 0, no output)", async () => {
+    const p = Bun.spawn(["bun", guard], { env: { ...process.env, KB_HOME: dir }, stdin: new Response("not json"), stdout: "pipe" });
+    expect(await p.exited).toBe(0);
+    expect((await new Response(p.stdout).text()).trim()).toBe("");
+  });
+});
