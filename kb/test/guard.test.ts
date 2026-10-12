@@ -42,6 +42,27 @@ describe("mode switching", () => {
     expect(isOn(S, dir)).toBe(true);
   });
 
+  test("a typed /orchestrate (UserPromptSubmit) switches it on; /orchestrate-off and look-alikes do not", () => {
+    const submit = (prompt: string) => handle({ hook_event_name: "UserPromptSubmit", session_id: S, prompt }, dir);
+    for (const p of ["/orchestrate-off", "/orchestrates", "/orchestrate-offline", "please /orchestrate", "hello", "/orch"]) {
+      submit(p);
+      expect([p, isOn(S, dir)]).toEqual([p, false]);
+    }
+    submit("/orchestrate");
+    expect(isOn(S, dir)).toBe(true);
+    submit("/orchestrate-off");
+    expect(isOn(S, dir)).toBe(false);
+    submit("  /orchestrate build the thing");
+    expect(isOn(S, dir)).toBe(true);
+    expect(readFileSync(join(dir, S), "utf8")).toMatch(/^\d{4}-\d\d-\d\dT/);
+  });
+
+  test("the Skill PostToolUse path still switches it on", () => {
+    expect(isOn(S, dir)).toBe(false);
+    turnOn();
+    expect(isOn(S, dir)).toBe(true);
+  });
+
   test("/orchestrate-off (UserPromptSubmit) switches it off; other prompts do not", () => {
     turnOn();
     handle({ hook_event_name: "UserPromptSubmit", session_id: S, prompt: "please /orchestrate-off" }, dir);
