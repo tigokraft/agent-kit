@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { DENY_EDIT, DENY_SHELL, bashWritesFiles, denyOutput, handle, isOn, splitHeredocs, type HookInput } from "../../hooks/orchestrate-guard.ts";
+import { DENY_EDIT, DENY_SHELL, bashWritesFiles, denyOutput, handle, isOn, isTempTarget, splitHeredocs, type HookInput } from "../../hooks/orchestrate-guard.ts";
 import { tmp } from "./helpers.ts";
 
 const guard = join(import.meta.dir, "../../hooks/orchestrate-guard.ts");
@@ -80,6 +80,14 @@ describe("PreToolUse in the main session", () => {
     expect(handle(pre("Write", { file_path: "/p/a.ts" }), dir)).toBeNull();
   });
 
+  test("Bash writes to temp or the scratchpad pass, project writes are denied", () => {
+    expect(handle(pre("Bash", { command: "echo hi > /tmp/brief.md" }), dir)).toBeNull();
+    expect(handle(pre("Bash", { command: "echo hi > /work/sp/brief.md" }), dir)).toBe(DENY_SHELL);
+    expect(handle({ ...pre("Bash", { command: "echo hi > /work/sp/brief.md" }), scratchpad_dir: "/work/sp" }, dir)).toBeNull();
+    expect(handle({ ...pre("Bash", { command: "echo hi > /work/sp/a && echo x > src/b" }), scratchpad_dir: "/work/sp" }, dir)).toBe(DENY_SHELL);
+    expect(handle(pre("Write", { file_path: "/tmp/x" }), dir)).toBe(DENY_EDIT); // the Write tool stays denied
+  });
+
   test("Bash writes are denied, reads are not", () => {
     expect(handle(pre("Bash", { command: "echo hi > notes.txt" }), dir)).toBe(DENY_SHELL);
     expect(handle(pre("Bash", { command: "git status --short" }), dir)).toBeNull();
@@ -154,6 +162,73 @@ describe("bashWritesFiles", () => {
   ];
   for (const c of denied) test(`denies: ${c.split("\n")[0]}`, () => expect(bashWritesFiles(c)).toBe(true));
   for (const c of allowed) test(`allows: ${c.split("\n")[0]}`, () => expect(bashWritesFiles(c)).toBe(false));
+
+  test("writes under temp locations are allowed", () => {
+    const ok = [
+      "echo hi > /tmp/x.txt",
+      "echo hi >> /private/tmp/x.txt 2>&1",
+      "echo hi > /private/tmp/claude-501/-Users-exxo-proj/abc-123/scratchpad/brief.md",
+      "cat <<'EOF' > /tmp/brief.md\nGOAL: a -> b\nEOF",
+      "echo hi > $TMPDIR/x",
+      "echo hi > ${TMPDIR}/sub/x",
+      "echo hi > \"$TMPDIR/x\"",
+      "kb get x | tee /tmp/out.txt",
+      "kb get x | tee -a /tmp/a /private/tmp/b",
+      "rm -rf /tmp/build",
+      "mkdir -p /tmp/a/b && touch /tmp/a/b/c",
+      "cp src/a.ts /tmp/a.ts",
+      "cp -R src /private/tmp/copy",
+      "mv /tmp/a /tmp/b",
+      "sed -i '' 's/a/b/' /tmp/f",
+      "sed -i -e 's/a/b/' /tmp/f",
+      "curl -s -o /tmp/x https://example.com",
+      "find /tmp/scratch -name '*.o' -delete",
+      "git -C /tmp/clone apply p.diff",
+      "ls > /dev/null && echo done > /tmp/done",
+    ];
+    for (const c of ok) expect([c, bashWritesFiles(c)]).toEqual([c, false]);
+  });
+
+  test("project files stay blocked, also in mixed commands", () => {
+    const bad = [
+      "echo hi > /tmp/../etc/x",
+      "echo hi > /tmpfoo/x",
+      "echo hi > /tmp",
+      "echo hi > /tmp/$(whoami)/x",
+      "echo hi > $HOME/x",
+      "echo hi > ~/x",
+      "echo hi > \"$TMPDIR/../../x\"",
+      "echo a > /tmp/x && echo b > src/y",
+      "echo a > src/y && echo b > /tmp/x",
+      "echo a > /tmp/x; rm /tmp/x src/y",
+      "rm /tmp/a ./b",
+      "touch /tmp/a ./b",
+      "cp /tmp/a src/b",
+      "mv /tmp/a src/b",
+      "mv src/a /tmp/b",
+      "kb get x | tee /tmp/x src/y",
+      "sed -i 's/a/b/' /tmp/f src/g",
+      "sed -i 's/a/b/' src/g",
+      "curl -o src/x https://example.com",
+      "curl -O https://example.com/a.tgz",
+      "wget https://example.com/a.tgz",
+      "find . -name '*.orig' -delete",
+      "find /tmp/x src -delete",
+      "git apply p.diff",
+      "git -C server apply p.diff",
+      "bash -c 'echo a > /tmp/x; echo b > src/y'",
+      "python3 -c \"open('/tmp/x','w').write('1')\"",
+      "cat <<EOF > src/brief.md\nx\nEOF",
+    ];
+    for (const c of bad) expect([c, bashWritesFiles(c)]).toEqual([c, true]);
+  });
+
+  test("the session scratchpad from the hook input is an extra allowed root", () => {
+    expect(bashWritesFiles("echo hi > /work/scratch/brief.md")).toBe(true);
+    expect(bashWritesFiles("echo hi > /work/scratch/brief.md", ["/work/scratch"])).toBe(false);
+    expect(bashWritesFiles("echo hi > /work/scratch/../src/x", ["/work/scratch"])).toBe(true);
+    expect(isTempTarget("/work/scratch", ["/work/scratch"])).toBe(false);
+  });
 
   test("heredoc briefs for agy-run may contain < and > (known bug of the old guard)", () => {
     const cmd = "cd server && agy-run --worktree docker <<'EOF'\nGOAL: use <button type=button> -> then `a > b` and 2>&1\nCONTEXT: x >> y\nEOF";
