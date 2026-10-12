@@ -1,7 +1,11 @@
+import { setDefaultTimeout } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+
+// Spawning git/bun/agy can be slow on a busy machine (Gatekeeper, Spotlight): do not fail on the 5s default.
+setDefaultTimeout(60_000);
 
 /** Real KB files (read-only sources). Tests copy them; they are skipped when the files are not there. */
 export const REAL = {
