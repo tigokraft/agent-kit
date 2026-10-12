@@ -84,7 +84,7 @@ Exit codes: 0 ok, 1 agy failed (hand the brief to `coder`), 2 usage error. Defau
 
 ## Orchestrator mode
 
-`/orchestrate` (skill) makes the main session plan, ask, delegate (`agy-run` or `coder` subagents), verify and record knowledge instead of coding. The guard hook enforces it: loading the `orchestrate` skill switches it on (state file `~/.kb/state/orchestrate/<session_id>`), the user's `/orchestrate-off` switches it off, and while on, `PreToolUse` denies `Edit`/`Write`/`MultiEdit`/`NotebookEdit` and shell writes to files (redirects, `rm`, `mv`, `cp`, `tee`, `sed -i`, `git apply`, inline `python -c`/`node -e` writers, ...) in the main session only. Subagent calls carry `agent_id` and are never touched. Heredoc bodies (agy briefs) are data, so `<`, `>` and `->` inside them are fine.
+`/orchestrate` (skill) makes the main session plan, ask, delegate (`agy-run` or `coder` subagents), verify and record knowledge instead of coding. The guard hook enforces it: loading the `orchestrate` skill or typing `/orchestrate` switches it on (state file `~/.kb/state/orchestrate/<session_id>`), the user's `/orchestrate-off` switches it off, and while on, `PreToolUse` denies `Edit`/`Write`/`MultiEdit`/`NotebookEdit` and shell writes to project files (redirects, `rm`, `mv`, `cp`, `tee`, `sed -i`, `git apply`, inline `python -c`/`node -e` writers, ...) in the main session only. Shell writes whose targets are all under `/tmp`, `/private/tmp`, `$TMPDIR` or the session scratchpad are allowed (a command that also touches a project file is still denied); the `Write` tool stays denied everywhere. Subagent calls carry `agent_id` and are never touched. Heredoc bodies (agy briefs) are data, so `<`, `>` and `->` inside them are fine.
 
 Commits during orchestrated work are granular, one line, Conventional Commits; workers push to `wip/<step>`, main is pushed only after the orchestrator verified the step.
 
@@ -92,6 +92,7 @@ Commits during orchestrated work are granular, one line, Conventional Commits; w
 
 ```sh
 cd kb && bun install && bun test
+bun run typecheck   # tsc --noEmit over kb/, bin/ and hooks/
 ```
 
 Covers the store (byte-identical round trip on copies of the real `kb.jsonl` files when present under `~/dev/TarnFS` and `~/.kb/global`), FTS search, put/get/delete, stale detection, the MCP server over stdio, the CLI, bootstrap/extract/sync with a fake `agy`, the guard (main vs subagent, on/off, shell write detection), and `agy-run` (arguments, report format, failures) with a fake `agy`.
