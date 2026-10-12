@@ -6,8 +6,8 @@
 // Subagents are never affected: hook input carries agent_id only when the call happens inside a subagent.
 // State: ~/.kb/state/orchestrate/<session_id> holds an ISO timestamp while the mode is on.
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import { basename, dirname, join, posix } from "node:path";
 
 export interface HookInput {
   hook_event_name?: string;
@@ -17,6 +17,7 @@ export interface HookInput {
   tool_name?: string;
   tool_input?: Record<string, unknown>;
   prompt?: string;
+  scratchpad_dir?: string;
 }
 
 export const EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
@@ -46,7 +47,7 @@ export function setOn(sessionId: string | undefined, on: boolean, dir: string = 
 export const DENY_EDIT =
   "Orchestrator mode is on: the main session does not edit files. Delegate the change to agy (agy-run) or a `coder` subagent. Only the user can turn this off with /orchestrate-off.";
 export const DENY_SHELL =
-  "Orchestrator mode is on: shell writes to project files are not allowed in the main session. Delegate the change to agy (agy-run) or a `coder` subagent. Only the user can turn this off with /orchestrate-off.";
+  "Orchestrator mode is on: shell writes to project files are not allowed in the main session (writes under /tmp, $TMPDIR and the session scratchpad are fine). Delegate the change to agy (agy-run) or a `coder` subagent. Only the user can turn this off with /orchestrate-off.";
 
 // ---- shell write detection ---------------------------------------------------------------------
 
@@ -166,63 +167,138 @@ function skipWrappers(words: string[]): string[] {
   return words.slice(i);
 }
 
-function gitSubcommand(args: string[]): { sub?: string; rest: string[] } {
+function gitSubcommand(args: string[]): { sub?: string; rest: string[]; dir?: string } {
+  let dir: string | undefined;
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
-    if (a === "-C" || a === "-c" || a === "--git-dir" || a === "--work-tree") i++;
-    else if (!a.startsWith("-")) return { sub: a, rest: args.slice(i + 1) };
+    if (a === "-C") dir = args[++i];
+    else if (a === "-c" || a === "--git-dir" || a === "--work-tree") i++;
+    else if (!a.startsWith("-")) return { sub: a, rest: args.slice(i + 1), dir };
   }
-  return { rest: [] };
+  return { rest: [], dir };
 }
 
-function commandWrites(words: string[], heredocs: Heredoc[]): boolean {
+// ---- temp locations: writes there are not project files ---------------------------------------
+
+/** Writes to these roots are allowed: /tmp, /private/tmp (incl. Claude scratchpads), $TMPDIR, the session scratchpad. */
+export function tempRoots(extra: string[] = []): string[] {
+  const roots = ["/tmp", "/private/tmp", process.env.TMPDIR, tmpdir(), ...extra]
+    .filter((r): r is string => !!r)
+    .map((r) => posix.normalize(r).replace(/\/+$/, ""))
+    .filter((r) => r.startsWith("/") && r.length > 1);
+  return [...new Set(roots)];
+}
+
+/** True when `p` is an absolute path strictly under a temp root (after expanding a leading $TMPDIR). */
+export function isTempTarget(p: string, extra: string[] = []): boolean {
+  let q = p;
+  const tmp = process.env.TMPDIR || tmpdir();
+  q = q.replace(/^\$\{TMPDIR\}|^\$TMPDIR/, tmp.replace(/\/+$/, ""));
+  if (!q.startsWith("/") || /[$`~\n]/.test(q)) return false;
+  const n = posix.normalize(q);
+  return tempRoots(extra).some((r) => n.startsWith(r + "/"));
+}
+
+/** Non-flag arguments of a command (after `--` everything counts). */
+function operands(args: string[]): string[] {
+  const out: string[] = [];
+  let rest = false;
+  for (const a of args) {
+    if (!rest && a === "--") rest = true;
+    else if (rest || !a.startsWith("-")) out.push(a);
+  }
+  return out;
+}
+
+/** True when the command writes outside the temp roots (or in a way we cannot attribute to a target). */
+function commandWrites(words: string[], extra: string[]): boolean {
   const w = skipWrappers(words);
   if (!w.length) return false;
   const cmd = basename(w[0]);
   const args = w.slice(1);
-  if (WRITE_CMDS.has(cmd)) return true;
-  if (cmd === "tee") return args.some((a) => !a.startsWith("-") && !SAFE_TARGETS.test(a));
-  if (cmd === "dd") return args.some((a) => a.startsWith("of=") && !SAFE_TARGETS.test(a.slice(3)));
-  if (cmd === "sed" || cmd === "perl" || cmd === "ruby") {
-    if (args.some((a) => a === "--in-place" || a.startsWith("--in-place=") || /^-[a-zA-Z]*i/.test(a))) return true;
+  const temp = (p: string) => isTempTarget(p, extra);
+  const allTemp = (ps: string[]) => ps.length > 0 && ps.every(temp);
+
+  if (cmd === "cp" || cmd === "install" || cmd === "ln") {
+    const t = args.findIndex((a) => a === "-t" || a === "--target-directory");
+    if (t >= 0) return !temp(args[t + 1] ?? "");
+    const ops = operands(args);
+    return !(ops.length >= 2 && temp(ops[ops.length - 1])); // only the destination is written
   }
-  if (cmd === "curl" && args.some((a) => /^(-o|-O|--output|--output-dir|--remote-name)/.test(a))) return true;
-  if (cmd === "wget") return !(args.includes("-O") && args[args.indexOf("-O") + 1] === "-");
-  if (cmd === "find" && args.some((a) => a === "-delete" || a === "-fprint" || a === "-fprintf")) return true;
+  if (cmd === "mv" || cmd === "rm" || cmd === "rmdir" || cmd === "touch" || cmd === "mkdir" || cmd === "unlink" || cmd === "shred" || cmd === "patch") {
+    return !allTemp(operands(args)); // sources of mv and every operand of the others are modified
+  }
+  if (cmd === "chmod" || cmd === "chown" || cmd === "chgrp") return !allTemp(operands(args).slice(1)); // first operand is mode/owner
+  if (cmd === "truncate") {
+    const s = args.findIndex((a) => a === "-s" || a === "--size");
+    return !allTemp(operands(s >= 0 ? args.filter((_, i) => i !== s + 1) : args));
+  }
+  if (cmd === "tee") return operands(args).some((a) => !SAFE_TARGETS.test(a) && !temp(a));
+  if (cmd === "dd") return args.some((a) => a.startsWith("of=") && !SAFE_TARGETS.test(a.slice(3)) && !temp(a.slice(3)));
+  if (cmd === "sed" || cmd === "perl" || cmd === "ruby") {
+    if (args.some((a) => a === "--in-place" || a.startsWith("--in-place=") || /^-[a-zA-Z]*i/.test(a))) {
+      // BSD sed takes the backup suffix as a separate argument: `-i ''`
+      const ops = operands(args.filter((a, i) => !(i > 0 && (/^(-e|-f|--expression|--file)$/.test(args[i - 1]) || (a === "" && args[i - 1] === "-i")))));
+      const scriptGiven = args.some((a) => /^(-e|-f|--expression|--file)$/.test(a));
+      return !allTemp(scriptGiven ? ops : ops.slice(1)); // without -e/-f the first operand is the script
+    }
+  }
+  if (cmd === "curl") {
+    if (args.some((a) => /^(-O|--remote-name|--output-dir)/.test(a))) return true;
+    const o = args.findIndex((a) => a === "-o" || a === "--output");
+    if (o >= 0) return !temp(args[o + 1] ?? "");
+  }
+  if (cmd === "wget") {
+    const o = args.indexOf("-O");
+    if (o >= 0 && (args[o + 1] === "-" || temp(args[o + 1] ?? ""))) return false;
+    return true;
+  }
   if (cmd === "find") {
+    const roots: string[] = [];
+    for (const a of args) {
+      if (a.startsWith("-") || a === "(" || a === "!") break;
+      roots.push(a);
+    }
+    if (allTemp(roots)) return false; // everything find does stays under the temp roots
+    if (args.some((a) => a === "-delete" || a === "-fprint" || a === "-fprintf")) return true;
     const i = args.findIndex((a) => a === "-exec" || a === "-execdir");
-    if (i >= 0 && commandWrites(args.slice(i + 1), [])) return true;
+    if (i >= 0 && commandWrites(args.slice(i + 1), extra)) return true;
   }
   if (cmd === "git") {
-    const { sub, rest } = gitSubcommand(args);
+    const { sub, rest, dir } = gitSubcommand(args);
+    if (dir && temp(dir)) return false;
     if (sub && ["apply", "am", "restore", "clean", "rm", "mv"].includes(sub)) return true;
     if (sub === "checkout" && rest.includes("--")) return true;
   }
   if (SHELLS.has(cmd)) {
     const i = args.indexOf("-c");
-    if (i >= 0 && args[i + 1] && bashWritesFiles(args[i + 1])) return true;
+    if (i >= 0 && args[i + 1] && bashWritesFiles(args[i + 1], extra)) return true;
   }
   if (INTERPRETERS.has(cmd)) {
     const i = args.findIndex((a) => /^(-c|-e|-E|-p|--eval|--print)$/.test(a));
-    if (i >= 0 && WRITE_CODE.test(args.slice(i + 1).join(" "))) return true;
+    if (i >= 0 && WRITE_CODE.test(args.slice(i + 1).join(" "))) return true; // inline code: targets unknowable
   }
+  if (WRITE_CMDS.has(cmd)) return true;
   return false;
 }
 
-/** True when the shell command would write/delete files (redirects, rm/mv/cp/tee/sed -i/git apply, inline scripts). */
-export function bashWritesFiles(command: string): boolean {
+/**
+ * True when the shell command would write/delete files outside the temp roots (redirects, rm/mv/cp/tee/
+ * sed -i/git apply, inline scripts). `extra` adds allowed roots (the session scratchpad).
+ */
+export function bashWritesFiles(command: string, extra: string[] = []): boolean {
   const { text, heredocs } = splitHeredocs(command);
   // heredocs fed to an interpreter or shell are scripts: inspect them; every other heredoc is plain data
   for (const h of heredocs) {
     const head = skipWrappers(tokenize(h.header).filter((t): t is Tok & { t: "word" } => t.t === "word").map((t) => t.v));
     const cmd = head.length ? basename(head[0]) : "";
-    if (SHELLS.has(cmd) && bashWritesFiles(h.body)) return true;
+    if (SHELLS.has(cmd) && bashWritesFiles(h.body, extra)) return true;
     if (INTERPRETERS.has(cmd) && WRITE_CODE.test(h.body)) return true;
   }
   const toks = tokenize(text);
   let words: string[] = [];
   const endSegment = () => {
-    if (words.length && commandWrites(words, heredocs)) return true;
+    if (words.length && commandWrites(words, extra)) return true;
     words = [];
     return false;
   };
@@ -240,7 +316,7 @@ export function bashWritesFiles(command: string): boolean {
         continue;
       }
       if (target === undefined) continue; // process substitution >(...)
-      if (!SAFE_TARGETS.test(target)) return true;
+      if (!SAFE_TARGETS.test(target) && !isTempTarget(target, extra)) return true;
       i++;
       continue;
     }
@@ -273,7 +349,7 @@ export function handle(input: HookInput, dir: string = stateDir()): string | nul
       if (input.agent_id) return null; // subagents are unaffected
       if (!isOn(input.session_id, dir)) return null;
       if (EDIT_TOOLS.has(input.tool_name ?? "")) return DENY_EDIT;
-      if (input.tool_name === "Bash" && bashWritesFiles(String(input.tool_input?.command ?? ""))) return DENY_SHELL;
+      if (input.tool_name === "Bash" && bashWritesFiles(String(input.tool_input?.command ?? ""), input.scratchpad_dir ? [input.scratchpad_dir] : [])) return DENY_SHELL;
       return null;
     }
     default:
