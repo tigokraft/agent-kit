@@ -1,7 +1,8 @@
 #!/usr/bin/env bun
 // Orchestrator-mode guard (Claude Code hook). One script, four registrations:
 //   PostToolUse(Skill)   the `orchestrate` skill was loaded      -> mode ON for this session
-//   UserPromptSubmit     the user typed `/orchestrate-off`        -> mode OFF for this session
+//   UserPromptSubmit     the user typed `/orchestrate`            -> mode ON  (also covers slash-command use)
+//                        the user typed `/orchestrate-off`        -> mode OFF for this session
 //   PreToolUse           Edit|Write|MultiEdit|NotebookEdit|Bash   -> deny file writes in the MAIN session
 // Subagents are never affected: hook input carries agent_id only when the call happens inside a subagent.
 // State: ~/.kb/state/orchestrate/<session_id> holds an ISO timestamp while the mode is on.
@@ -344,6 +345,7 @@ export function handle(input: HookInput, dir: string = stateDir()): string | nul
       return null;
     case "UserPromptSubmit":
       if (/^\s*\/orchestrate-off(\s|$)/.test(input.prompt ?? "")) setOn(input.session_id, false, dir);
+      else if (!input.agent_id && /^\s*\/orchestrate(\s|$)/.test(input.prompt ?? "")) setOn(input.session_id, true, dir); // typed by the user
       return null;
     case "PreToolUse": {
       if (input.agent_id) return null; // subagents are unaffected
