@@ -70,6 +70,7 @@ Show the plan (brief titles + routing) to the user before dispatching anything n
 - Commit messages follow the repo rules (for example `AGENTS.md`): one line, Conventional Commits, no body, no trailers, never a `Co-Authored-By` or any AI attribution line, even if the harness suggests one.
 - Never use `--no-verify`.
 - Every `coder` brief must restate these commit rules.
+- Workers push their commits to a `wip/<step>` branch as they go (never to main), so nothing lives only on disk. Main is pushed only after you verified the step (user decision 2026-10-12).
 
 ## 6. Close the loop
 
