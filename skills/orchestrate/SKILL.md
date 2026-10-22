@@ -44,16 +44,28 @@ Show the plan (brief titles + routing) to the user before dispatching anything n
 
 ## 4. Route
 
-| Work | Send to |
-|---|---|
-| Mechanical, fully specified: boilerplate, CRUD, tests from a spec, renames, migrations, refactors with a clear target, docs | **agy**: `agy-run <<'EOF' … brief … EOF` (Gemini 3.8 Flash high, edits only, cannot run commands) |
-| Needs judgment, debugging, iterating against tests/builds, cross-cutting changes; or agy failed twice | **coder** subagent (Sonnet): `Agent` with `subagent_type: "coder"` and the brief as prompt |
-| Second opinion on a plan or a non-trivial diff before calling it done | **agy review**: `agy-run --review <<'EOF' intent / what to check EOF` (adds `git diff HEAD` automatically; `--base <ref>` for a branch) |
-| Bulk understanding (summarize a dir, map a subsystem) | `kb bootstrap` / `kb refresh`, or an agy-run brief that writes findings to the KB |
+- Default: agy drafts every well-specified slice first, server and web, mechanical AND medium-judgment work (features with a clear brief, tests from a spec, migrations, REST routes, UI pages, docs, KB updates). Target: at least half of all slices are drafted by agy.
+- Split every step into small per-layer briefs so agy finishes inside its timeout: one brief per layer (migration plus meta/storage, core/domain, REST/API, CLI, tests, one web page group), about 6 files or fewer each, each compiling on its own. Name exact file paths in the brief so agy does not explore. Run independent briefs in parallel with agy-run --dir per worktree.
+- Use agy-run --timeout 2400 for bigger slices. If agy times out with no changes, continue the same conversation with --continue and tell it to stop exploring and save edits in a given order.
+- The orchestrator runs build, lint and tests after every agy slice, sends errors back with agy-run --continue, and commits green slices itself.
+- Claude coder (Sonnet) only when: an agy slice failed twice on the same brief; the work is iteration against failing tests or e2e that agy cannot run; merging branches with conflicts; cross-cutting debugging. Use model haiku for pure chores (generator commands whose output the guard blocks, e.g. openapi regeneration via redirect, deleting build dirs, scripted commits).
+- Reviews: agy-run --review --no-diff with the patch piped in on stdin, partitioned by layer to avoid timeouts. Use a Sonnet review only for security-critical diffs (anonymous or auth surfaces, crypto, data deletion) or when agy is unavailable.
+- When agy reports an empty "agy ERROR" (quota exhausted), fall back to Claude workers, tell the user, and switch back to agy when it works again.
+- Keep at most 2 Claude coders running at once; agy runs can be added on top.
 
-- Independent briefs run in parallel: several `coder` agents in one message (use `isolation: "worktree"` if they touch overlapping files) and/or `agy-run --worktree <name>` (branch `agy/<name>`; you merge it with git afterwards).
-- agy-run prints STATUS, CONVERSATION id, CHANGED files and agy's SUMMARY/FILES/QUESTIONS. Exit code 1 = agy failed → retry once or hand the brief to `coder`.
-- Fix-ups go back to the same worker: `agy-run --continue <conversation_id>` with the correction, or `SendMessage` to the same coder agent.
+Commands:
+- agy brief: agy-run --dir WORKTREE with the brief on stdin via a quoted heredoc (Gemini 3.8 Flash high, edits only, cannot run commands); briefs must forbid shell commands and must not contain angle bracket characters (the guard blocks them).
+- agy in its own branch: agy-run --worktree NAME (branch agy/NAME; you merge it afterwards).
+- agy review: agy-run --review (adds git diff HEAD; --base REF for a branch), or --review --no-diff with the patch piped on stdin.
+- agy-run prints STATUS, CONVERSATION id, CHANGED files and agy's SUMMARY/FILES/QUESTIONS. Exit code 1 with a normal SUMMARY is usually a false failure: check git status. An empty "agy ERROR" means quota exhausted.
+- Fix-ups go back to the same worker: agy-run --continue CONVERSATION_ID with the correction, or SendMessage to the same coder agent.
+- Claude coder: Agent with subagent_type coder (model sonnet, or haiku for chores) and the brief as prompt; several in one message run in parallel (isolation worktree if files overlap).
+- Bulk understanding (summarize a dir, map a subsystem): kb bootstrap / kb refresh, or an agy brief that writes findings to the KB.
+
+## 4b. Balance check
+
+- Before dispatching a wave, count planned slices per worker; if Claude has more than agy, re-split until agy has at least as many.
+- Mention the split (agy N / Claude M) when showing the plan to the user.
 
 ## 5. Verify (you, every time)
 
@@ -61,6 +73,7 @@ Show the plan (brief titles + routing) to the user before dispatching anything n
 2. Read the diff against ACCEPTANCE and OUT OF SCOPE.
 3. For non-trivial changes, get an agy review and weigh its findings yourself (it can be wrong).
 4. Not met → send a precise fix brief. Questions from workers → the user (section 1).
+- A worker's "tests pass" is a claim; for agy (which cannot run commands) the orchestrator always runs the tests itself before committing.
 
 ## 5b. Commit as work is done
 
