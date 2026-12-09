@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.17.0",
+    "web-tree-sitter": "0.27.2",
     "zod": "^3.25.0"
   },
   "devDependencies": {
