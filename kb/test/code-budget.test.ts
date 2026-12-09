@@ -1,0 +1,218 @@
+import { afterAll, describe, expect, test } from "bun:test";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  fitBudget,
+  formatCalls,
+  formatDefs,
+  formatImports,
+  formatOutline,
+  type CallHit,
+  type DefHit,
+  type ImportHit,
+} from "../src/code/budget.ts";
+import type { CodeDef } from "../src/code/types.ts";
+import { findSections, formatSections } from "../src/code/sections.ts";
+
+describe("fitBudget", () => {
+  test("returns joined lines when within budget", () => {
+    const out = fitBudget(["line one", "line two"], 100);
+    expect(out).toBe("line one\nline two");
+  });
+
+  test("returns empty string for empty input", () => {
+    expect(fitBudget([], 100)).toBe("");
+  });
+
+  test("cuts at line boundary and appends omission line with larger suggested budget", () => {
+    const lines = [
+      "12345678901234567890",
+      "abcdefghijklmnopqrst",
+      "uvwxyz0123456789abcd",
+      "efghijklmnopqrstuvwx",
+      "yz0123456789abcdefgh",
+    ];
+    // 20 tokens = 80 chars; each line is 20 chars
+    const out = fitBudget(lines, 20);
+    const outLines = out.split("\n");
+    expect(out.length).toBeLessThanOrEqual(80);
+    // Every kept line must be intact (never cut mid-line)
+    for (const line of outLines.slice(0, -1)) {
+      expect(lines).toContain(line);
+    }
+    const last = outLines[outLines.length - 1];
+    const m = /^… (\d+) more, raise budget=(\d+)$/.exec(last);
+    expect(m).not.toBeNull();
+    expect(Number(m![1])).toBe(lines.length - (outLines.length - 1));
+    expect(Number(m![2])).toBeGreaterThan(20);
+  });
+
+  test("does not split a single oversized line", () => {
+    const out = fitBudget(["x".repeat(200)], 10);
+    expect(out).toMatch(/^… 1 more, raise budget=\d+$/);
+  });
+});
+
+describe("formatOutline", () => {
+  const defs: CodeDef[] = [
+    { name: "Store", kind: "class", parent: null, line: 10, endLine: 40, signature: "export class Store {" },
+    { name: "get", kind: "method", parent: "Store", line: 12, endLine: 20, signature: "get(id: string)" },
+    { name: "helper", kind: "function", parent: null, line: 42, endLine: 50, signature: "function helper()" },
+  ];
+
+  test("formats header, nesting indent, and parent tag", () => {
+    const out = formatOutline("kb/src/store.ts", defs);
+    expect(out.split("\n")).toEqual([
+      "kb/src/store.ts (3 defs)",
+      "L10-40 class Store | export class Store {",
+      "  L12-20 method get [Store] | get(id: string)",
+      "L42-50 function helper | function helper()",
+    ]);
+  });
+
+  test("includes note title, stale marker, and at most 6 body lines", () => {
+    const body = ["b1", "b2", "b3", "b4", "b5", "b6", "b7", "b8"].join("\n");
+    const out = formatOutline("kb/src/store.ts", defs, {
+      id: "arch-store",
+      title: "Store design",
+      body,
+      stale: true,
+    });
+    const lines = out.split("\n");
+    expect(lines[0]).toBe("kb/src/store.ts (3 defs)");
+    expect(lines[1]).toBe("kb: arch-store · Store design [STALE]");
+    expect(lines.slice(2, 8)).toEqual(["  b1", "  b2", "  b3", "  b4", "  b5", "  b6"]);
+    expect(out).not.toContain("b7");
+  });
+});
+
+describe("formatDefs", () => {
+  test("formats hits and attaches kb note title when present", () => {
+    const hits: DefHit[] = [
+      { path: "a.ts", name: "run", kind: "function", parent: null, line: 12, endLine: 40, signature: "export function run()" },
+      { path: "b.ts", name: "run", kind: "method", parent: "Runner", line: 5, endLine: 15, signature: "run()" },
+    ];
+    const notes = new Map([["a.ts", "Entry point"]]);
+    const out = formatDefs("run", hits, notes);
+    expect(out.split("\n")).toEqual([
+      "a.ts:L12-40 function run | export function run()",
+      "  kb: Entry point",
+      "b.ts:L5-15 method run | run()",
+    ]);
+  });
+});
+
+describe("formatCalls", () => {
+  test("groups by path, sorts by score desc then path, and formats depth", () => {
+    const hits: CallHit[] = [
+      { path: "z.ts", line: 10, callee: "fn", inDef: "alpha", confidence: "inferred", score: 0.95 },
+      { path: "a.ts", line: 33, callee: "fn", inDef: "beta", confidence: "inferred", score: 0.95, level: 2 },
+      { path: "m.ts", line: 7, callee: "fn", inDef: null, confidence: "ambiguous", score: 0.55, level: 1 },
+      { path: "a.ts", line: 12, callee: "fn", inDef: "gamma", confidence: "extracted", score: 0.85 },
+    ];
+    const out = formatCalls("callers of fn", hits);
+    expect(out.split("\n")).toEqual([
+      "callers of fn",
+      "a.ts:L33 in beta (inferred 0.95) [depth 2]",
+      "a.ts:L12 in gamma (extracted 0.85)",
+      "z.ts:L10 in alpha (inferred 0.95)",
+      "m.ts:L7 (ambiguous 0.55)",
+    ]);
+  });
+});
+
+describe("formatImports", () => {
+  test("renders resolved and unresolved imports", () => {
+    const hits: ImportHit[] = [
+      { path: "a.ts", line: 3, source: "./b", resolved: "src/b.ts" },
+      { path: "a.ts", line: 4, source: "node:fs", resolved: null },
+    ];
+    const out = formatImports("imports of a.ts", hits);
+    expect(out.split("\n")).toEqual([
+      "imports of a.ts",
+      "a.ts:L3 ./b -> src/b.ts",
+      "a.ts:L4 node:fs",
+    ]);
+  });
+});
+
+describe("findSections and formatSections", () => {
+  const dir = mkdtempSync(join(tmpdir(), "kb-sections-"));
+  afterAll(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  mkdirSync(join(dir, "docs"), { recursive: true });
+  writeFileSync(
+    join(dir, "docs", "guide.md"),
+    [
+      "# Guide",
+      "",
+      "Intro text.",
+      "",
+      "## Budget Rules",
+      "Keep answers short.",
+      "",
+      "### Subheading",
+      "Still part of Budget Rules.",
+      "",
+      "```sh",
+      "## Not a heading",
+      "```",
+      "",
+      "## Other Section",
+      "Should not appear.",
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+  writeFileSync(
+    join(dir, "README.md"),
+    [
+      "# Project",
+      "",
+      "## Budget Rules Extended",
+      "Substring match only.",
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+
+  test("prefers exact case-insensitive match and stops at same or higher heading", () => {
+    const matches = findSections(dir, "budget rules", ["docs/guide.md", "README.md"]);
+    expect(matches).toHaveLength(1);
+    expect(matches[0]).toMatchObject({
+      path: "docs/guide.md",
+      line: 5,
+      level: 2,
+      heading: "Budget Rules",
+    });
+    expect(matches[0].text).toContain("Keep answers short.");
+    expect(matches[0].text).toContain("### Subheading");
+    expect(matches[0].text).toContain("## Not a heading");
+    expect(matches[0].text).not.toContain("Other Section");
+    expect(matches[0].text).not.toContain("Should not appear.");
+  });
+
+  test("falls back to substring match when no exact match exists", () => {
+    const matches = findSections(dir, "extended", ["docs/guide.md", "README.md"]);
+    expect(matches).toHaveLength(1);
+    expect(matches[0]).toMatchObject({
+      path: "README.md",
+      line: 3,
+      level: 2,
+      heading: "Budget Rules Extended",
+      text: "Substring match only.",
+    });
+  });
+
+  test("formatSections formats header lines and respects budget", () => {
+    const matches = findSections(dir, "budget rules", ["docs/guide.md"]);
+    const full = formatSections(matches);
+    expect(full.startsWith("docs/guide.md:L5 ## Budget Rules\n")).toBe(true);
+
+    const tight = formatSections(matches, 12);
+    expect(tight).toContain("raise budget=");
+  });
+});
