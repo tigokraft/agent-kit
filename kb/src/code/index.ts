@@ -46,6 +46,30 @@ export interface RefreshOptions {
 const RESOLVE_EXTS = [".ts", ".tsx", ".js", ".mjs", ".svelte", ".astro"] as const;
 const RESOLVE_INDEX = ["index.ts", "index.js"] as const;
 
+export const GENERATED_DIRS = new Set([
+  "node_modules",
+  ".svelte-kit",
+  ".svelte-check",
+  ".next",
+  ".nuxt",
+  ".astro",
+  "dist",
+  "build",
+  "out",
+  "target",
+  "vendor",
+  "coverage",
+  ".turbo",
+  ".cache",
+  "generated",
+]);
+
+function isGeneratedPath(path: string): boolean {
+  const lower = path.toLowerCase();
+  if (lower.endsWith(".d.ts") || lower.endsWith(".min.js")) return true;
+  return path.split("/").some((seg) => GENERATED_DIRS.has(seg));
+}
+
 /** Abort if >50% of indexed defs would vanish while <50% of indexed files were actually deleted from disk. */
 export function shouldAbortShrink(before: number, after: number, deletedFiles: number, totalFiles: number): boolean {
   if (before <= 0 || totalFiles <= 0) return false;
@@ -91,7 +115,7 @@ function sha1Short(buf: Buffer): string {
   return createHash("sha1").update(buf).digest("hex").slice(0, 10);
 }
 
-function splitIdentifier(name: string): string[] {
+export function splitIdentifier(name: string): string[] {
   return name
     .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
     .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
@@ -131,7 +155,7 @@ export class CodeIndex {
 
   async refresh(opts: RefreshOptions = {}): Promise<RefreshResult> {
     const extract = opts.extract ?? extractFile;
-    const sourceFiles = listSourceFiles(this.root).filter((p) => langOf(p) !== null);
+    const sourceFiles = listSourceFiles(this.root).filter((p) => !isGeneratedPath(p) && langOf(p) !== null);
     const currentSet = new Set(sourceFiles);
 
     const prevFiles = new Map<string, string>();
@@ -387,6 +411,10 @@ export class CodeIndex {
       for (const tok of splitIdentifier(row.name)) tokens.add(tok);
     }
     return [...tokens].sort();
+  }
+
+  indexedFiles(): string[] {
+    return this.db.query<{ path: string }, []>("SELECT path FROM code_files ORDER BY path ASC").all().map((r) => r.path);
   }
 
   stats(): { files: number; defs: number; calls: number } {

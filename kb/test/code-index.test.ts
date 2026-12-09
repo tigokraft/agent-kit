@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { extractFile } from "../src/code/extract.ts";
-import { CodeIndex, codeIndexFor, shouldAbortShrink } from "../src/code/index.ts";
+import { CodeIndex, GENERATED_DIRS, codeIndexFor, shouldAbortShrink } from "../src/code/index.ts";
 import { KbStore } from "../src/store.ts";
 import { sandbox, write } from "./helpers.ts";
 
@@ -131,6 +131,22 @@ describe("CodeIndex incremental refresh", () => {
     expect(r.errors).toEqual(["src/util.ts"]);
     expect(r.parsed).toBe(0);
     expect(idx.outline("src/util.ts")?.map((d) => d.name)).toEqual(["sharedHelper", "dupName"]);
+  });
+
+  test("skips generated directories (.svelte-check, etc.), .d.ts and .min.js files", async () => {
+    expect(GENERATED_DIRS.has(".svelte-check")).toBe(true);
+    expect(GENERATED_DIRS.has("node_modules")).toBe(true);
+    write(join(sb.repo, "src/ok.ts"), "export function okFn(): number { return 1; }\n");
+    write(join(sb.repo, ".svelte-check/generated.ts"), "export function svelteGen(): void {}\n");
+    write(join(sb.repo, "src/types.d.ts"), "export declare function dtsDecl(): void;\n");
+    write(join(sb.repo, "static/app.min.js"), "function minFn(){return 1}\n");
+
+    const idx = await codeIndexFor(store);
+    expect(idx.stats().files).toBe(1);
+    expect(idx.outline("src/ok.ts")?.map((d) => d.name)).toEqual(["okFn"]);
+    expect(idx.outline(".svelte-check/generated.ts")).toBeNull();
+    expect(idx.outline("src/types.d.ts")).toBeNull();
+    expect(idx.outline("static/app.min.js")).toBeNull();
   });
 });
 
