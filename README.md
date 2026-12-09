@@ -98,3 +98,7 @@ bun run typecheck   # tsc --noEmit over kb/, bin/ and hooks/
 Covers the store (byte-identical round trip on copies of the real `kb.jsonl` files when present under `~/dev/TarnFS` and `~/.kb/global`), FTS search, put/get/delete, stale detection, the MCP server over stdio, the CLI, bootstrap/extract/sync with a fake `agy`, the guard (main vs subagent, on/off, shell write detection), and `agy-run` (arguments, report format, failures) with a fake `agy`.
 
 Environment: `KB_HOME` (default `~/.kb`), `KB_GLOBAL_DIR`, `KB_AGY_MODEL` (default `gemini-4-hydrogen-medium`), `AGY_BIN`, `AGY_RUN_MODEL`.
+
+## Roadmap
+
+KB v2 (code index, multi-provider workers, steering hook): see [docs/plan-kb-v2.md](docs/plan-kb-v2.md).
