@@ -222,6 +222,7 @@ export class CodeIndex {
     const toWrite: PendingFile[] = [];
     const metaUpdates: MetaUpdate[] = [];
     const errors: string[] = [];
+    const unreadable = new Set<string>();
 
     for (const path of sourceFiles) {
       const abs = join(this.root, path);
@@ -229,10 +230,16 @@ export class CodeIndex {
       try {
         st = statSync(abs);
       } catch {
+        unreadable.add(path);
         if (prevFiles.has(path)) goneSet.add(path);
         continue;
       }
-      if (!st.isFile() || st.size > MAX_INDEX_BYTES) {
+      if (!st.isFile()) {
+        unreadable.add(path);
+        if (prevFiles.has(path)) goneSet.add(path);
+        continue;
+      }
+      if (st.size > MAX_INDEX_BYTES) {
         if (prevFiles.has(path)) goneSet.add(path);
         continue;
       }
@@ -247,6 +254,7 @@ export class CodeIndex {
       try {
         buf = readFileSync(abs);
       } catch {
+        unreadable.add(path);
         if (prev) goneSet.add(path);
         continue;
       }
@@ -268,7 +276,7 @@ export class CodeIndex {
     }
 
     const gone = [...goneSet];
-    const deletedFiles = gone.filter((p) => !existsSync(join(this.root, p))).length;
+    const deletedFiles = gone.filter((p) => unreadable.has(p) || !existsSync(join(this.root, p))).length;
 
     const beforeDefs = this.db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM code_defs").get()?.n ?? 0;
     const defsByPath = new Map<string, number>();
