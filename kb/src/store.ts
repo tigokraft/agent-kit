@@ -73,7 +73,10 @@ export function globalDir(): string {
   return process.env.KB_GLOBAL_DIR || join(kbHome(), "global");
 }
 
-/** Repo root for a path inside a repo: git toplevel, else the nearest ancestor that has a .kb directory. */
+/**
+ * Repo root for a path inside a repo: git toplevel, else the nearest ancestor that has a .kb directory.
+ * The KB home (~/.kb) is never a repo KB, so its parent (usually ~) is skipped.
+ */
 export function resolveRepoRoot(start: string = process.cwd()): string | null {
   let dir = resolve(start);
   while (!existsSync(dir)) {
@@ -83,8 +86,10 @@ export function resolveRepoRoot(start: string = process.cwd()): string | null {
   }
   const r = spawnSync("git", ["rev-parse", "--show-toplevel"], { cwd: dir, encoding: "utf8" });
   if (r.status === 0 && r.stdout.trim()) return r.stdout.trim();
+  const home = resolve(kbHome());
   for (let d = dir; ; d = dirname(d)) {
-    if (existsSync(join(d, ".kb"))) return d;
+    const kb = join(d, ".kb");
+    if (existsSync(kb) && resolve(kb) !== home) return d;
     if (dirname(d) === d) return null;
   }
 }
@@ -298,7 +303,7 @@ export class KbStore {
   /** Open the index, rebuilding it when kb.jsonl changed since the last build (or when forced). */
   index(force = false): Database {
     if (!this.db) {
-      mkdirSync(this.dir, { recursive: true });
+      this.ensureFiles();
       this.db = new Database(this.indexFile);
       this.db.run("PRAGMA busy_timeout = 5000");
       try {

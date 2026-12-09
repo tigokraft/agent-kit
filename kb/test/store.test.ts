@@ -214,6 +214,27 @@ describe("repo resolution", () => {
     expect(resolveRepoRoot(nested)).toBe(require("node:fs").realpathSync(nested));
     expect(resolveRepoRoot(sb.repo)).toBe(require("node:fs").realpathSync(sb.repo));
   });
+  test("outside git, the KB home's parent is not a repo root", () => {
+    const { mkdtempSync, mkdirSync, realpathSync } = require("node:fs");
+    const base = realpathSync(mkdtempSync(join(require("node:os").tmpdir(), "kbhome-")));
+    const prev = process.env.KB_HOME;
+    process.env.KB_HOME = join(base, ".kb");
+    try {
+      mkdirSync(join(base, ".kb"));
+      mkdirSync(join(base, "proj", "sub"), { recursive: true });
+      expect(resolveRepoRoot(join(base, "proj", "sub"))).toBeNull();
+      mkdirSync(join(base, "proj", ".kb"));
+      expect(resolveRepoRoot(join(base, "proj", "sub"))).toBe(join(base, "proj"));
+    } finally {
+      if (prev === undefined) delete process.env.KB_HOME;
+      else process.env.KB_HOME = prev;
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+  test("opening the index writes .kb/.gitignore", () => {
+    store.index();
+    expect(readFileSync(join(sb.repo, ".kb", ".gitignore"), "utf8")).toBe("index.db*\n.lock\n");
+  });
   test("non-existing subdirectory resolves via its nearest existing parent", () => {
     expect(resolveRepoRoot(join(sb.repo, "does/not/exist"))).toBe(require("node:fs").realpathSync(sb.repo));
   });
