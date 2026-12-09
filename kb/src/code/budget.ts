@@ -152,7 +152,7 @@ export function formatCalls(
   for (const hit of sorted) {
     const where = hit.inDef ? ` in ${hit.inDef}` : "";
     const depth = hit.level !== undefined && hit.level > 1 ? ` [depth ${hit.level}]` : "";
-    lines.push(`${hit.path}:L${hit.line}${where} (${hit.confidence} ${hit.score.toFixed(2)})${depth}`);
+    lines.push(`${hit.path}:L${hit.line} ${hit.callee}${where} (${hit.confidence} ${hit.score.toFixed(2)})${depth}`);
   }
   return fitBudget(lines, budgetTokens);
 }

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { rmSync } from "node:fs";
+import { mkdirSync, rmSync, utimesSync } from "node:fs";
 import { join } from "node:path";
 import { extractFile } from "../src/code/extract.ts";
 import { CodeIndex, GENERATED_DIRS, codeIndexFor, shouldAbortShrink } from "../src/code/index.ts";
@@ -148,6 +148,86 @@ describe("CodeIndex incremental refresh", () => {
     expect(idx.outline("src/types.d.ts")).toBeNull();
     expect(idx.outline("static/app.min.js")).toBeNull();
   });
+
+  test("migrates legacy code_files schema lacking mtime_ms/size by dropping and recreating code tables", async () => {
+    const db = store.index();
+    db.run("DROP TABLE IF EXISTS code_calls");
+    db.run("DROP TABLE IF EXISTS code_imports");
+    db.run("DROP TABLE IF EXISTS code_defs");
+    db.run("DROP TABLE IF EXISTS code_files");
+    db.run("CREATE TABLE code_files (path TEXT PRIMARY KEY, sha1 TEXT NOT NULL, lang TEXT NOT NULL)");
+    db.run("CREATE TABLE code_defs (path TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, parent TEXT, line INTEGER NOT NULL, end_line INTEGER NOT NULL, signature TEXT NOT NULL)");
+    db.run("CREATE TABLE code_imports (path TEXT NOT NULL, line INTEGER NOT NULL, source TEXT NOT NULL, resolved TEXT)");
+    db.run("CREATE TABLE code_calls (path TEXT NOT NULL, line INTEGER NOT NULL, callee TEXT NOT NULL, in_def TEXT)");
+    db.run("INSERT INTO code_files (path, sha1, lang) VALUES ('legacy.ts', '0000000000', 'typescript')");
+
+    const idx = new CodeIndex(db, sb.repo);
+    const cols = db.query<{ name: string }, []>("PRAGMA table_info(code_files)").all().map((c) => c.name);
+    expect(cols).toContain("mtime_ms");
+    expect(cols).toContain("size");
+    expect(idx.outline("legacy.ts")).toBeNull();
+
+    write(join(sb.repo, "src/new.ts"), "export function newFn(): number { return 1; }\n");
+    const r = await idx.refresh();
+    expect(r).toEqual({ parsed: 1, removed: 0, unchanged: 0, errors: [] });
+    expect(idx.outline("src/new.ts")?.map((d) => d.name)).toEqual(["newFn"]);
+  });
+
+  test("skips reading and hashing when mtime_ms and size match stored values", async () => {
+    const file = join(sb.repo, "src/fast.ts");
+    write(file, "export function oldFn(): number { return 1; }\n");
+    const fixed = new Date(1_700_000_000_000);
+    utimesSync(file, fixed, fixed);
+
+    const idx = await codeIndexFor(store);
+    expect(idx.outline("src/fast.ts")?.map((d) => d.name)).toEqual(["oldFn"]);
+
+    // Same byte size and restored mtime: refresh must skip reading/hashing and keep old defs.
+    write(file, "export function newFn(): number { return 2; }\n");
+    utimesSync(file, fixed, fixed);
+    const r1 = await idx.refresh();
+    expect(r1).toEqual({ parsed: 0, removed: 0, unchanged: 1, errors: [] });
+    expect(idx.outline("src/fast.ts")?.map((d) => d.name)).toEqual(["oldFn"]);
+
+    // Updating mtime triggers re-read and picks up the new definition.
+    const bumped = new Date(1_700_000_005_000);
+    utimesSync(file, bumped, bumped);
+    const r2 = await idx.refresh();
+    expect(r2).toEqual({ parsed: 1, removed: 0, unchanged: 0, errors: [] });
+    expect(idx.outline("src/fast.ts")?.map((d) => d.name)).toEqual(["newFn"]);
+  });
+
+  test("skips files larger than 1,000,000 bytes", async () => {
+    write(join(sb.repo, "src/small.ts"), "export function smallFn(): void {}\n");
+    write(join(sb.repo, "src/huge.ts"), `export function hugeFn(): void {}\n${"//".repeat(500_000)}\n`);
+
+    const idx = new CodeIndex(store.index(), sb.repo);
+    const r = await idx.refresh({ listFiles: () => ["src/small.ts", "src/huge.ts"] });
+    expect(r).toEqual({ parsed: 1, removed: 0, unchanged: 0, errors: [] });
+    expect(idx.outline("src/small.ts")?.map((d) => d.name)).toEqual(["smallFn"]);
+    expect(idx.outline("src/huge.ts")).toBeNull();
+  });
+
+  test("listed file that cannot be read (ENOENT or non-file) is treated as gone", async () => {
+    write(join(sb.repo, "src/keep.ts"), "export function keepFn(): void {}\n");
+    write(join(sb.repo, "src/vanish.ts"), "export function vanishFn(): void {}\n");
+    write(join(sb.repo, "src/badread.ts"), "export function badreadFn(): void {}\n");
+    const files = ["src/keep.ts", "src/vanish.ts", "src/badread.ts"];
+
+    const idx = new CodeIndex(store.index(), sb.repo);
+    expect(await idx.refresh({ listFiles: () => files })).toEqual({ parsed: 3, removed: 0, unchanged: 0, errors: [] });
+
+    rmSync(join(sb.repo, "src/vanish.ts"));
+    rmSync(join(sb.repo, "src/badread.ts"));
+    mkdirSync(join(sb.repo, "src/badread.ts"));
+
+    const r = await idx.refresh({ listFiles: () => files });
+    expect(r).toEqual({ parsed: 0, removed: 2, unchanged: 1, errors: [] });
+    expect(idx.outline("src/keep.ts")?.map((d) => d.name)).toEqual(["keepFn"]);
+    expect(idx.outline("src/vanish.ts")).toBeNull();
+    expect(idx.outline("src/badread.ts")).toBeNull();
+    expect(idx.stats().files).toBe(1);
+  });
 });
 
 describe("CodeIndex queries and confidence", () => {
@@ -292,6 +372,98 @@ describe("CodeIndex queries and confidence", () => {
     const globalStore = new KbStore(join(sb.home, "global"), null, "global");
     await expect(codeIndexFor(globalStore)).rejects.toThrow();
     globalStore.close();
+  });
+
+  test("resolveImport handles TS twins, all supported extensions/indexes, and directory-only specifiers", async () => {
+    write(join(sb.repo, "index.tsx"), "export const rootIdx = 1;\n");
+    write(join(sb.repo, "src/index.mts"), "export const srcIdx = 1;\n");
+    write(join(sb.repo, "src/twinJs.ts"), "export const a = 1;\n");
+    write(join(sb.repo, "src/twinJs.js"), "export const a = 1;\n");
+    write(join(sb.repo, "src/twinJsx.tsx"), "export const b = 1;\n");
+    write(join(sb.repo, "src/twinMjs.mts"), "export const c = 1;\n");
+    write(join(sb.repo, "src/twinCjs.cts"), "export const d = 1;\n");
+    write(join(sb.repo, "src/plainJs.js"), "export const e = 1;\n");
+    write(join(sb.repo, "src/plainMts.mts"), "export const f = 1;\n");
+    write(join(sb.repo, "src/plainCts.cts"), "export const g = 1;\n");
+    write(join(sb.repo, "src/plainJsx.jsx"), "export const h = 1;\n");
+    write(join(sb.repo, "src/Comp.svelte"), "<script>export let x = 1;</script>\n");
+    write(join(sb.repo, "src/Page.astro"), "---\nconst p = 1;\n---\n");
+    write(join(sb.repo, "src/dirTsx/index.tsx"), "export const i = 1;\n");
+    write(join(sb.repo, "src/dirMts/index.mts"), "export const j = 1;\n");
+    write(join(sb.repo, "src/dirMjs/index.mjs"), "export const k = 1;\n");
+    write(join(sb.repo, "src/dirJsx/index.jsx"), "export const l = 1;\n");
+    write(join(sb.repo, "src/sub.ts"), "export const notDir = 1;\n");
+    mkdirSync(join(sb.repo, "src/sub"), { recursive: true });
+    write(join(sb.repo, "src/caller.ts"), [
+      'import "./twinJs.js";',
+      'import "./twinJsx.jsx";',
+      'import "./twinMjs.mjs";',
+      'import "./twinCjs.cjs";',
+      'import "./plainJs.js";',
+      'import "./plainMts";',
+      'import "./plainCts";',
+      'import "./plainJsx";',
+      'import "./Comp";',
+      'import "./Page";',
+      'import "./dirTsx";',
+      'import "./dirMts";',
+      'import "./dirMjs";',
+      'import "./dirJsx";',
+      'import "./sub/";',
+      'import ".";',
+      'import "..";',
+    ].join("\n"));
+
+    const idx = await codeIndexFor(store);
+    const resolvedBySource = new Map(idx.imports("src/caller.ts").map((i) => [i.source, i.resolved]));
+    expect(resolvedBySource.get("./twinJs.js")).toBe("src/twinJs.ts");
+    expect(resolvedBySource.get("./twinJsx.jsx")).toBe("src/twinJsx.tsx");
+    expect(resolvedBySource.get("./twinMjs.mjs")).toBe("src/twinMjs.mts");
+    expect(resolvedBySource.get("./twinCjs.cjs")).toBe("src/twinCjs.cts");
+    expect(resolvedBySource.get("./plainJs.js")).toBe("src/plainJs.js");
+    expect(resolvedBySource.get("./plainMts")).toBe("src/plainMts.mts");
+    expect(resolvedBySource.get("./plainCts")).toBe("src/plainCts.cts");
+    expect(resolvedBySource.get("./plainJsx")).toBe("src/plainJsx.jsx");
+    expect(resolvedBySource.get("./Comp")).toBe("src/Comp.svelte");
+    expect(resolvedBySource.get("./Page")).toBe("src/Page.astro");
+    expect(resolvedBySource.get("./dirTsx")).toBe("src/dirTsx/index.tsx");
+    expect(resolvedBySource.get("./dirMts")).toBe("src/dirMts/index.mts");
+    expect(resolvedBySource.get("./dirMjs")).toBe("src/dirMjs/index.mjs");
+    expect(resolvedBySource.get("./dirJsx")).toBe("src/dirJsx/index.jsx");
+    expect(resolvedBySource.get("./sub/")).toBeNull();
+    expect(resolvedBySource.get(".")).toBe("src/index.mts");
+    expect(resolvedBySource.get("..")).toBe("index.tsx");
+  });
+
+  test("callers/callees batch def-path queries and treat non-finite depth as 1", async () => {
+    seedRepo(sb.repo);
+    const idx = await codeIndexFor(store);
+
+    const db = idx.db;
+    const origQuery = db.query.bind(db);
+    const defQueries: string[] = [];
+    db.query = ((sql: string) => {
+      if (/\bFROM\s+code_defs\b/i.test(sql)) defQueries.push(sql);
+      return origQuery(sql);
+    }) as unknown as typeof db.query;
+
+    try {
+      const callees = idx.callees("runApp");
+      expect(callees).toHaveLength(5);
+      expect(defQueries).toHaveLength(1);
+
+      defQueries.length = 0;
+      const callers = idx.callers("sharedHelper", 2);
+      expect(callers).toHaveLength(3);
+      expect(defQueries).toHaveLength(1);
+    } finally {
+      db.query = origQuery;
+    }
+
+    const d1 = idx.callers("sharedHelper", 1);
+    expect(idx.callers("sharedHelper", Number.NaN)).toEqual(d1);
+    expect(idx.callers("sharedHelper", Number.POSITIVE_INFINITY)).toEqual(d1);
+    expect(idx.callers("sharedHelper", Number.NEGATIVE_INFINITY)).toEqual(d1);
   });
 });
 

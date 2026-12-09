@@ -59,6 +59,32 @@ helper(0);
     expect(x.calls).toContainEqual({ callee: "Box", line: 13, inDef: "run" });
     expect(x.calls).toContainEqual({ callee: "helper", line: 17, inDef: null });
   });
+
+  test("multi-declarator const uses declarator range/signature and shared-line calls resolve via byte offsets", async () => {
+    const multi = [
+      "export const a = () => { foo(); },",
+      "  b = () => {",
+      "    return bar();",
+      "  };",
+      "function p() { one(); } function q() { two(); } three();",
+    ].join("\n");
+    const x = (await extractFile("multi.ts", multi))!;
+    expect(def(x, "a")).toMatchObject({ kind: "function", line: 1, endLine: 1, signature: "a = () => { foo(); }" });
+    expect(def(x, "b")).toMatchObject({ kind: "function", line: 2, endLine: 4, signature: "b = () => {" });
+    expect(x.calls).toContainEqual({ callee: "foo", line: 1, inDef: "a" });
+    expect(x.calls).toContainEqual({ callee: "bar", line: 3, inDef: "b" });
+    expect(x.calls).toContainEqual({ callee: "one", line: 5, inDef: "p" });
+    expect(x.calls).toContainEqual({ callee: "two", line: 5, inDef: "q" });
+    expect(x.calls).toContainEqual({ callee: "three", line: 5, inDef: null });
+
+    const oneLine = (await extractFile("same.ts", "const x = () => f(), y = () => g();"))!;
+    expect(def(oneLine, "x")).toMatchObject({ line: 1, endLine: 1, signature: "x = () => f()" });
+    expect(def(oneLine, "y")).toMatchObject({ line: 1, endLine: 1, signature: "y = () => g()" });
+    expect(oneLine.calls).toEqual([
+      { callee: "f", line: 1, inDef: "x" },
+      { callee: "g", line: 1, inDef: "y" },
+    ]);
+  });
 });
 
 describe("javascript and tsx", () => {
@@ -106,7 +132,7 @@ func New() *S { return &S{} }
     expect(def(x, "I").kind).toBe("interface");
     expect(def(x, "Get")).toMatchObject({ kind: "method", parent: "S", line: 12, endLine: 15, signature: "func (s *S) Get() int {" });
     expect(def(x, "New")).toMatchObject({ kind: "function", parent: null });
-    expect(x.imports).toEqual([{ source: '"fmt"', line: 4 }, { source: '"strings"', line: 5 }]);
+    expect(x.imports).toEqual([{ source: "fmt", line: 4 }, { source: "strings", line: 5 }]);
     expect(x.calls).toContainEqual({ callee: "Println", line: 13, inDef: "Get" });
   });
 });

@@ -125,11 +125,24 @@ describe("formatCalls", () => {
     const out = formatCalls("callers of fn", hits);
     expect(out.split("\n")).toEqual([
       "callers of fn",
-      "z.ts:L10 in alpha (inferred 0.95)",
-      "a.ts:L4 in delta (extracted 0.85)",
-      "a.ts:L12 in gamma (extracted 0.85)",
-      "m.ts:L7 (ambiguous 0.55)",
-      "a.ts:L33 in beta (inferred 0.95) [depth 2]",
+      "z.ts:L10 fn in alpha (inferred 0.95)",
+      "a.ts:L4 fn in delta (extracted 0.85)",
+      "a.ts:L12 fn in gamma (extracted 0.85)",
+      "m.ts:L7 fn (ambiguous 0.55)",
+      "a.ts:L33 fn in beta (inferred 0.95) [depth 2]",
+    ]);
+  });
+
+  test("prints distinct callee names on every line for callees output", () => {
+    const hits: CallHit[] = [
+      { path: "src/app.ts", line: 33, callee: "helperA", inDef: "runApp", confidence: "inferred", score: 0.95 },
+      { path: "src/app.ts", line: 34, callee: "helperB", inDef: "runApp", confidence: "ambiguous", score: 0.2, level: 2 },
+    ];
+    const out = formatCalls("callees of runApp", hits);
+    expect(out.split("\n")).toEqual([
+      "callees of runApp",
+      "src/app.ts:L33 helperA in runApp (inferred 0.95)",
+      "src/app.ts:L34 helperB in runApp (ambiguous 0.20) [depth 2]",
     ]);
   });
 });
@@ -151,9 +164,13 @@ describe("formatImports", () => {
 
 describe("findSections and formatSections", () => {
   const dir = mkdtempSync(join(tmpdir(), "kb-sections-"));
+  const outsideDir = mkdtempSync(join(tmpdir(), "kb-sections-outside-"));
   afterAll(() => {
     rmSync(dir, { recursive: true, force: true });
+    rmSync(outsideDir, { recursive: true, force: true });
   });
+
+  writeFileSync(join(outsideDir, "secret.md"), "# Secret Heading\nDo not leak.\n", "utf8");
 
   mkdirSync(join(dir, "docs"), { recursive: true });
   writeFileSync(
@@ -226,5 +243,13 @@ describe("findSections and formatSections", () => {
 
     const tight = formatSections(matches, 12);
     expect(tight).toContain("raise budget=");
+  });
+
+  test("skips paths that escape root", () => {
+    const absOutside = join(outsideDir, "secret.md");
+    const relEscape = `../${outsideDir.split("/").pop()}/secret.md`;
+    const nestedEscape = `docs/../../${outsideDir.split("/").pop()}/secret.md`;
+    const matches = findSections(dir, "Secret Heading", [absOutside, relEscape, nestedEscape]);
+    expect(matches).toEqual([]);
   });
 });

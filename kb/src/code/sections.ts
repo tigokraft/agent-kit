@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { isAbsolute, relative, resolve } from "node:path";
 import { DEFAULT_BUDGET_TOKENS, fitBudget } from "./budget.ts";
 
 export interface SectionMatch {
@@ -76,11 +76,17 @@ export function findSections(root: string, heading: string, files: string[]): Se
 
   const exact: SectionMatch[] = [];
   const partial: SectionMatch[] = [];
+  const rootAbs = resolve(root);
 
   for (const relPath of files) {
+    const full = resolve(rootAbs, relPath);
+    const rel = relative(rootAbs, full);
+    if (!rel || rel === ".." || rel.startsWith("../") || rel.startsWith("..\\") || isAbsolute(rel)) {
+      continue;
+    }
     let raw: string;
     try {
-      raw = readFileSync(join(root, relPath), "utf8");
+      raw = readFileSync(full, "utf8");
     } catch {
       continue;
     }

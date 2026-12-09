@@ -63,9 +63,9 @@ const QUERY: Record<Core, string> = {
 };
 
 interface RawDef { name: string; kind: DefKind; parent: string | null; start: number; end: number; si: number; ei: number; signature: string }
-interface Acc { defs: RawDef[]; imports: CodeImport[]; calls: { callee: string; line: number }[] }
+interface Acc { defs: RawDef[]; imports: CodeImport[]; calls: { callee: string; line: number; si: number }[] }
 
-const contains = (a: { start: number; end: number }, b: { start: number; end: number }) => a.start <= b.start && a.end >= b.end;
+const containsRange = (a: { si: number; ei: number }, b: { si: number; ei: number }) => a.si <= b.si && a.ei >= b.ei;
 const NOT_CALL_SCOPE = new Set<DefKind>(["class", "impl", "module", "interface", "trait"]);
 
 async function run(src: string, lang: Core, ranges: Range[] | undefined, acc: Acc, lines: string[]): Promise<boolean> {
@@ -84,9 +84,23 @@ async function run(src: string, lang: Core, ranges: Range[] | undefined, acc: Ac
         const nameNode = cap("name");
         if (!nameNode) continue;
         // widen to the wrapping export_statement / lexical_declaration so the range and signature include `export`/`const`
+        // unless this variable_declarator shares a declaration with other declarators
         let outer: Node = n;
-        if (n.type === "variable_declarator" && n.parent?.type === "lexical_declaration") outer = n.parent;
-        if (outer.parent?.type === "export_statement") outer = outer.parent;
+        let useOwnFirstLine = false;
+        if (n.type === "variable_declarator") {
+          const decl = n.parent;
+          const isOnly =
+            decl?.type === "lexical_declaration" &&
+            decl.namedChildren.filter((c) => c.type === "variable_declarator").length === 1;
+          if (isOnly) {
+            outer = decl;
+            if (outer.parent?.type === "export_statement") outer = outer.parent;
+          } else {
+            useOwnFirstLine = true;
+          }
+        } else if (outer.parent?.type === "export_statement") {
+          outer = outer.parent;
+        }
         let name = nameNode.text.replace(/\s+/g, " ");
         if (lang === "rust" && defCap.name === "def.impl") name = name.replace(/<.*$/s, "").replace(/^&\s*(mut\s+)?/, "").trim();
         let parent: string | null = null;
@@ -94,6 +108,9 @@ async function run(src: string, lang: Core, ranges: Range[] | undefined, acc: Ac
           const recv = n.childForFieldName("receiver")?.text.match(/\*?\s*([A-Za-z_]\w*)\s*(?:\[.*\])?\s*\)$/s);
           if (recv) parent = recv[1]!;
         }
+        const firstLine = useOwnFirstLine
+          ? (n.text.split(/\r?\n/, 1)[0] ?? "")
+          : (lines[outer.startPosition.row] ?? "");
         blockDefs.push({
           name,
           kind: defCap.name.slice(4) as DefKind,
@@ -102,16 +119,20 @@ async function run(src: string, lang: Core, ranges: Range[] | undefined, acc: Ac
           end: outer.endPosition.row + 1,
           si: outer.startIndex,
           ei: outer.endIndex,
-          signature: (lines[outer.startPosition.row] ?? "").trim().slice(0, 160),
+          signature: firstLine.trim().slice(0, 160),
         });
         continue;
       }
       const imp = cap("imp");
-      if (imp) { acc.imports.push({ source: imp.text, line: imp.startPosition.row + 1 }); continue; }
+      if (imp) {
+        const source = lang === "go" ? imp.text.replace(/^["`]|["`]$/g, "") : imp.text;
+        acc.imports.push({ source, line: imp.startPosition.row + 1 });
+        continue;
+      }
       const call = cap("call");
-      if (call) { acc.calls.push({ callee: call.text, line: call.startPosition.row + 1 }); continue; }
+      if (call) { acc.calls.push({ callee: call.text, line: call.startPosition.row + 1, si: call.startIndex }); continue; }
       const jsx = cap("jsx");
-      if (jsx && /^[A-Z]/.test(jsx.text)) acc.calls.push({ callee: jsx.text, line: jsx.startPosition.row + 1 });
+      if (jsx && /^[A-Z]/.test(jsx.text)) acc.calls.push({ callee: jsx.text, line: jsx.startPosition.row + 1, si: jsx.startIndex });
     }
     // nest: parent = innermost enclosing def of this block (unless set, e.g. Go receiver)
     blockDefs.sort((a, b) => a.si - b.si || b.ei - a.ei);
@@ -163,13 +184,13 @@ export async function extractFile(path: string, src: string): Promise<FileExtrac
       if (!altError) { acc.defs = alt.defs; acc.imports = alt.imports; acc.calls = alt.calls; }
     }
   }
-  acc.defs.sort((a, b) => a.start - b.start || b.end - a.end);
+  acc.defs.sort((a, b) => a.start - b.start || b.end - a.end || a.si - b.si || b.ei - a.ei);
   const defs: CodeDef[] = acc.defs.map((d) => ({ name: d.name, kind: d.kind, parent: d.parent, line: d.start, endLine: d.end, signature: d.signature }));
   const calls: CodeCall[] = acc.calls.map((c) => {
     let best: RawDef | undefined;
     for (const o of acc.defs) {
       if (NOT_CALL_SCOPE.has(o.kind)) continue;
-      if (contains(o, { start: c.line, end: c.line }) && (!best || contains(best, o))) best = o;
+      if (o.si <= c.si && c.si < o.ei && (!best || containsRange(best, o))) best = o;
     }
     return { callee: c.callee, line: c.line, inDef: best?.name ?? null };
   });
