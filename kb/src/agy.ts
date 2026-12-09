@@ -3,7 +3,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { kbHome } from "./store.ts";
 
-export const DEFAULT_MODEL = process.env.KB_AGY_MODEL || "gemini-3.8-flash-medium";
+export const DEFAULT_MODEL = process.env.KB_AGY_MODEL || "gemini-4-hydrogen-medium";
 
 export interface AgyJsonOptions {
   model?: string;

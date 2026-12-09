@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-export const DEFAULT_MODEL = "gemini-3.8-flash-high";
+export const DEFAULT_MODEL = "gemini-4-hydrogen-medium";
 export const DEFAULT_TIMEOUT_S = 900;
 export const MAX_DIFF_CHARS = 300_000;
 

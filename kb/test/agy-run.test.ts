@@ -30,7 +30,7 @@ const DONE = "SUMMARY: Did it.\n\nFILES:\n- a.txt: created\n\nQUESTIONS: none\n\
 describe("parseArgs", () => {
   test("defaults", () => {
     expect(parseArgs([], {})).toEqual({ model: DEFAULT_MODEL, timeout: 900, review: false, noDiff: false });
-    expect(DEFAULT_MODEL).toBe("gemini-3.8-flash-high");
+    expect(DEFAULT_MODEL).toBe("gemini-4-hydrogen-medium");
   });
   test("AGY_RUN_MODEL env and --model flag", () => {
     expect((parseArgs([], { AGY_RUN_MODEL: "m-env" }) as any).model).toBe("m-env");
@@ -107,7 +107,7 @@ describe("run with a fake agy", () => {
     const r = await inRepo(() => run([], "GOAL: edit", env));
     expect(r.code).toBe(0);
     const lines = r.stdout.split("\n");
-    expect(lines[0]).toMatch(/^STATUS: ok · code · gemini-3\.8-flash-high · \d+s · agy tokens in 149341 out 35697$/);
+    expect(lines[0]).toMatch(/^STATUS: ok · code · gemini-4-hydrogen-medium · \d+s · agy tokens in 149341 out 35697$/);
     expect(lines[1]).toBe("CONVERSATION: 632567eb-221a-4e8c-bd51-252fd3d1f6b6  (follow-up: agy-run --continue 632567eb-221a-4e8c-bd51-252fd3d1f6b6)");
     expect(lines[2]).toBe("CHANGED (2):");
     expect(r.stdout).toMatch(/ README\.md \| 1 \+\n 1 file changed, 1 insertion\(\+\)\n new\.txt \(new, 2 lines\)\n\nSUMMARY: Did it\./);
@@ -174,7 +174,7 @@ describe("run with a fake agy", () => {
     agy.respond({ status: "ERROR", response: "model overloaded", conversation_id: "c9" });
     const bad = await inRepo(() => run([], "x", env));
     expect(bad.code).toBe(1);
-    expect(bad.stdout).toMatch(/^STATUS: failed · code · gemini-3\.8-flash-high · \d+s\nCONVERSATION: c9 /);
+    expect(bad.stdout).toMatch(/^STATUS: failed · code · gemini-4-hydrogen-medium · \d+s\nCONVERSATION: c9 /);
     expect(bad.stdout).toContain("agy ERROR: model overloaded");
     agy.respond("totally not json");
     const junk = await inRepo(() => run([], "x", env));

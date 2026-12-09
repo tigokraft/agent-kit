@@ -54,7 +54,7 @@ Show the plan (brief titles + routing) to the user before dispatching anything n
 - Keep at most 2 Claude coders running at once; agy runs can be added on top.
 
 Commands:
-- agy brief: agy-run --dir WORKTREE with the brief on stdin via a quoted heredoc (Gemini 3.8 Flash high, edits only, cannot run commands); briefs must forbid shell commands and must not contain angle bracket characters (the guard blocks them).
+- agy brief: agy-run --dir WORKTREE with the brief on stdin via a quoted heredoc (default Gemini 4 Hydrogen medium, always pass --model; edits only, cannot run commands); briefs must forbid shell commands and must not contain angle bracket characters (the guard blocks them).
 - agy in its own branch: agy-run --worktree NAME (branch agy/NAME; you merge it afterwards).
 - agy review: agy-run --review (adds git diff HEAD; --base REF for a branch), or --review --no-diff with the patch piped on stdin.
 - agy-run prints STATUS, CONVERSATION id, CHANGED files and agy's SUMMARY/FILES/QUESTIONS. Exit code 1 with a normal SUMMARY is usually a false failure: check git status. An empty "agy ERROR" means quota exhausted.

@@ -70,7 +70,7 @@ agy-run --review [--base ref] [--no-diff] < what-to-review
 Code mode runs agy with `--mode accept-edits` (edits only, it cannot run commands); `--worktree name` works in `<repo>/.worktrees/name` on branch `agy/name`. Review mode is read-only (`--mode plan`) and appends `git diff HEAD` (or `git diff <base>`) unless `--no-diff`. Output:
 
 ```
-STATUS: ok · code · gemini-3.8-flash-high · 65s · agy tokens in 149341 out 35697
+STATUS: ok · code · gemini-4-hydrogen-medium · 65s · agy tokens in 149341 out 35697
 CONVERSATION: <id>  (follow-up: agy-run --continue <id> [--worktree name])
 WORKTREE: .worktrees/name (branch agy/name)
 CHANGED (2):
@@ -80,7 +80,7 @@ CHANGED (2):
 SUMMARY: ... / FILES: ... / QUESTIONS: ... / NOTES: ...
 ```
 
-Exit codes: 0 ok, 1 agy failed (hand the brief to `coder`), 2 usage error. Defaults: model `gemini-3.8-flash-high` (`AGY_RUN_MODEL`), timeout 900 s.
+Exit codes: 0 ok, 1 agy failed (hand the brief to `coder`), 2 usage error. Defaults: model `gemini-4-hydrogen-medium` (`AGY_RUN_MODEL`), timeout 900 s.
 
 ## Orchestrator mode
 
@@ -97,4 +97,4 @@ bun run typecheck   # tsc --noEmit over kb/, bin/ and hooks/
 
 Covers the store (byte-identical round trip on copies of the real `kb.jsonl` files when present under `~/dev/TarnFS` and `~/.kb/global`), FTS search, put/get/delete, stale detection, the MCP server over stdio, the CLI, bootstrap/extract/sync with a fake `agy`, the guard (main vs subagent, on/off, shell write detection), and `agy-run` (arguments, report format, failures) with a fake `agy`.
 
-Environment: `KB_HOME` (default `~/.kb`), `KB_GLOBAL_DIR`, `KB_AGY_MODEL` (default `gemini-3.8-flash-medium`), `AGY_BIN`, `AGY_RUN_MODEL`.
+Environment: `KB_HOME` (default `~/.kb`), `KB_GLOBAL_DIR`, `KB_AGY_MODEL` (default `gemini-4-hydrogen-medium`), `AGY_BIN`, `AGY_RUN_MODEL`.
