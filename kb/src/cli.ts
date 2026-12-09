@@ -1,6 +1,18 @@
 #!/usr/bin/env bun
 // kb CLI: same store as the MCP server, plus agy-backed bootstrap/refresh/map/extract and global sync.
-import { renderGet, renderSearch, renderStale } from "./format.ts";
+import {
+  renderCallers,
+  renderCallees,
+  renderCodeStats,
+  renderDef,
+  renderGet,
+  renderImporters,
+  renderImports,
+  renderOutline,
+  renderSearch,
+  renderSection,
+  renderStale,
+} from "./format.ts";
 import { bootstrap, extract, sync, writeMap } from "./ops.ts";
 import { TYPES, openKb, putStore, storesFor, type Entry, type EntryType, type KbStore } from "./store.ts";
 
@@ -11,13 +23,21 @@ export const HELP = `kb — AI knowledge base
   kb extract <transcript.jsonl> [--force]                             pull lessons/decisions from a Claude session via agy
   echo <body> | kb put --type t --title t [--tags a,b] [--paths x,y] [--scope global]
   kb search <query> | kb get <id...> | kb stale | kb reindex
+  kb outline <path> [--budget n] [--repo path]                        file defs + KB note (file:line)
+  kb def <name> [--budget n] [--repo path]                            symbol definitions + file KB notes
+  kb callers <name> [--depth n] [--budget n] [--repo path]            callers + text-only mentions cross-check
+  kb callees <name> [--budget n] [--repo path]                        callees inside a function/method
+  kb importers <path> [--budget n] [--repo path]                      files importing path
+  kb imports <path> [--budget n] [--repo path]                        imports of path
+  kb section <heading> [--budget n] [--repo path]                     markdown section matching heading
+  kb code-stats [--repo path]                                         refresh code index and print stats
   kb sync                                                             commit + pull + push ~/.kb/global`;
 
 export const PUT_USAGE =
   "usage: echo <body> | kb put --type <t> --title <t> [--tags a,b] [--paths x,y] [--id id] [--scope global]";
 
 const VALUE_FLAGS = new Set([
-  "model", "concurrency", "repo", "type", "title", "tags", "paths", "id", "scope", "author", "limit", "path",
+  "model", "concurrency", "repo", "type", "title", "tags", "paths", "id", "scope", "author", "limit", "path", "depth", "budget",
 ]);
 
 export interface Parsed {
@@ -50,9 +70,40 @@ async function readStdin(): Promise<string> {
   return process.stdin.isTTY ? "" : await Bun.stdin.text();
 }
 
+async function withRepo(
+  repo: string | undefined,
+  out: (s: string) => void,
+  fn: (store: KbStore) => Promise<string> | string,
+): Promise<number> {
+  const kb = openKb(repo);
+  try {
+    out(kb.repo ? await fn(kb.repo) : "Not inside a repo.");
+    return 0;
+  } finally {
+    kb.repo?.close();
+    kb.global.close();
+  }
+}
+
+function parseOptionalInt(raw: string | true | undefined, flag: string, min: number): number | undefined | null {
+  if (raw === undefined) return undefined;
+  if (raw === true || !raw.trim()) {
+    console.error(`kb: --${flag} requires a number`);
+    return null;
+  }
+  const n = Number(raw);
+  if (!Number.isFinite(n) || !Number.isInteger(n) || n < min) {
+    console.error(`kb: --${flag} must be an integer >= ${min}`);
+    return null;
+  }
+  return n;
+}
+
 export async function run(argv: string[], out: (s: string) => void = console.log): Promise<number> {
   const { cmd, pos, flags } = parseArgs(argv);
   const repo = str(flags.repo);
+  const budget = parseOptionalInt(flags.budget, "budget", 1);
+  if (budget === null) return 1;
   switch (cmd) {
     case undefined:
     case "help":
@@ -146,6 +197,61 @@ export async function run(argv: string[], out: (s: string) => void = console.log
       out(store ? renderStale(store) : "Not inside a repo.");
       return 0;
     }
+
+    case "outline":
+      if (!pos[0]) {
+        console.error("usage: kb outline <path> [--budget n] [--repo path]");
+        return 1;
+      }
+      return withRepo(repo, out, (store) => renderOutline(store, pos[0], budget));
+
+    case "def":
+      if (!pos[0]) {
+        console.error("usage: kb def <name> [--budget n] [--repo path]");
+        return 1;
+      }
+      return withRepo(repo, out, (store) => renderDef(store, pos[0], budget));
+
+    case "callers": {
+      if (!pos[0]) {
+        console.error("usage: kb callers <name> [--depth n] [--budget n] [--repo path]");
+        return 1;
+      }
+      const depth = parseOptionalInt(flags.depth, "depth", 1);
+      if (depth === null) return 1;
+      return withRepo(repo, out, (store) => renderCallers(store, pos[0], depth ?? 1, budget));
+    }
+
+    case "callees":
+      if (!pos[0]) {
+        console.error("usage: kb callees <name> [--budget n] [--repo path]");
+        return 1;
+      }
+      return withRepo(repo, out, (store) => renderCallees(store, pos[0], budget));
+
+    case "importers":
+      if (!pos[0]) {
+        console.error("usage: kb importers <path> [--budget n] [--repo path]");
+        return 1;
+      }
+      return withRepo(repo, out, (store) => renderImporters(store, pos[0], budget));
+
+    case "imports":
+      if (!pos[0]) {
+        console.error("usage: kb imports <path> [--budget n] [--repo path]");
+        return 1;
+      }
+      return withRepo(repo, out, (store) => renderImports(store, pos[0], budget));
+
+    case "section":
+      if (!pos.length) {
+        console.error("usage: kb section <heading> [--budget n] [--repo path]");
+        return 1;
+      }
+      return withRepo(repo, out, (store) => renderSection(store, pos.join(" "), budget));
+
+    case "code-stats":
+      return withRepo(repo, out, (store) => renderCodeStats(store));
 
     case "reindex": {
       const kb = openKb(repo);

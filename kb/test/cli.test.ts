@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { HELP, parseArgs } from "../src/cli.ts";
-import { REAL, copyKb, have, sandbox } from "./helpers.ts";
+import { REAL, copyKb, have, sandbox, write } from "./helpers.ts";
 
 const cli = join(import.meta.dir, "../src/cli.ts");
 async function kb(sb: ReturnType<typeof sandbox>, args: string[], stdin?: string) {
@@ -17,6 +17,11 @@ test("parseArgs: value flags, boolean flags, = syntax, positionals", () => {
     flags: { force: true, model: "m", concurrency: "4", repo: "/x" },
   });
   expect(parseArgs(["search", "two", "words", "--limit", "3"]).pos).toEqual(["two", "words"]);
+  expect(parseArgs(["callers", "greet", "--depth", "2", "--budget", "500"])).toEqual({
+    cmd: "callers",
+    pos: ["greet"],
+    flags: { depth: "2", budget: "500" },
+  });
 });
 
 test("--help prints the usage text", async () => {
@@ -61,4 +66,63 @@ test.skipIf(!have(REAL.meta))("search against a copy of the real TarnFS KB", asy
   expect(r.out).toContain("trash");
   const reindex = await kb(sb, ["reindex"]);
   expect(reindex.out).toMatch(/reindexed \[repo\] 106 entries/);
+});
+
+test("outline, def, callers, section, and code-stats work on a repo", async () => {
+  const sb = sandbox();
+  write(
+    join(sb.repo, "src/lib.ts"),
+    [
+      "export function greet(who: string): string {",
+      '  return "hi " + who;',
+      "}",
+      "",
+    ].join("\n"),
+  );
+  write(
+    join(sb.repo, "src/app.ts"),
+    [
+      'import { greet } from "./lib";',
+      "",
+      "export function startApp(): string {",
+      "  const fn = greet;",
+      "  void fn;",
+      '  return greet("world");',
+      "}",
+      "",
+    ].join("\n"),
+  );
+  write(
+    join(sb.repo, "README.md"),
+    [
+      "# App",
+      "",
+      "## Getting Started",
+      "Run `startApp()`.",
+      "",
+    ].join("\n"),
+  );
+
+  const outline = await kb(sb, ["outline", "src/lib.ts"]);
+  expect(outline.code).toBe(0);
+  expect(outline.out).toContain("src/lib.ts (1 defs)");
+  expect(outline.out).toContain("L1-3 function greet");
+
+  const def = await kb(sb, ["def", "greet"]);
+  expect(def.code).toBe(0);
+  expect(def.out).toContain("src/lib.ts:L1-3 function greet");
+
+  const callers = await kb(sb, ["callers", "greet", "--depth", "1", "--budget", "500"]);
+  expect(callers.code).toBe(0);
+  expect(callers.out).toContain("src/app.ts:L6 in startApp (inferred 0.95)");
+  expect(callers.out).toContain("text-only mentions: 3 (src/app.ts:L1, src/app.ts:L4, src/lib.ts:L1)");
+
+  const section = await kb(sb, ["section", "Getting Started"]);
+  expect(section.code).toBe(0);
+  expect(section.out).toContain("README.md:L3 ## Getting Started");
+  expect(section.out).toContain("Run `startApp()`.");
+
+  const stats = await kb(sb, ["code-stats"]);
+  expect(stats.code).toBe(0);
+  expect(stats.out).toContain("code index: 2 files, 2 defs, 1 calls");
 });
