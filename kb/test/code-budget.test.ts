@@ -104,20 +104,22 @@ describe("formatDefs", () => {
 });
 
 describe("formatCalls", () => {
-  test("groups by path, sorts by score desc then path, and formats depth", () => {
+  test("sorts by level asc, score desc, path, then line, and formats depth", () => {
     const hits: CallHit[] = [
       { path: "z.ts", line: 10, callee: "fn", inDef: "alpha", confidence: "inferred", score: 0.95 },
       { path: "a.ts", line: 33, callee: "fn", inDef: "beta", confidence: "inferred", score: 0.95, level: 2 },
       { path: "m.ts", line: 7, callee: "fn", inDef: null, confidence: "ambiguous", score: 0.55, level: 1 },
       { path: "a.ts", line: 12, callee: "fn", inDef: "gamma", confidence: "extracted", score: 0.85 },
+      { path: "a.ts", line: 4, callee: "fn", inDef: "delta", confidence: "extracted", score: 0.85 },
     ];
     const out = formatCalls("callers of fn", hits);
     expect(out.split("\n")).toEqual([
       "callers of fn",
-      "a.ts:L33 in beta (inferred 0.95) [depth 2]",
-      "a.ts:L12 in gamma (extracted 0.85)",
       "z.ts:L10 in alpha (inferred 0.95)",
+      "a.ts:L4 in delta (extracted 0.85)",
+      "a.ts:L12 in gamma (extracted 0.85)",
       "m.ts:L7 (ambiguous 0.55)",
+      "a.ts:L33 in beta (inferred 0.95) [depth 2]",
     ]);
   });
 });

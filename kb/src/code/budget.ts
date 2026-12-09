@@ -128,26 +128,19 @@ export function formatCalls(
 ): string {
   if (hits.length === 0) return fitBudget([`${title}: none`], budgetTokens);
 
-  const byPath = new Map<string, CallHit[]>();
-  for (const hit of hits) {
-    const group = byPath.get(hit.path);
-    if (group) group.push(hit);
-    else byPath.set(hit.path, [hit]);
-  }
-
-  const groups = [...byPath.entries()].map(([path, items]) => {
-    items.sort((a, b) => b.score - a.score || a.line - b.line);
-    return { path, maxScore: items[0].score, items };
-  });
-  groups.sort((a, b) => b.maxScore - a.maxScore || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  const sorted = [...hits].sort(
+    (a, b) =>
+      (a.level ?? 1) - (b.level ?? 1) ||
+      b.score - a.score ||
+      (a.path < b.path ? -1 : a.path > b.path ? 1 : 0) ||
+      a.line - b.line,
+  );
 
   const lines: string[] = [title];
-  for (const group of groups) {
-    for (const hit of group.items) {
-      const where = hit.inDef ? ` in ${hit.inDef}` : "";
-      const depth = hit.level !== undefined && hit.level > 1 ? ` [depth ${hit.level}]` : "";
-      lines.push(`${hit.path}:L${hit.line}${where} (${hit.confidence} ${hit.score.toFixed(2)})${depth}`);
-    }
+  for (const hit of sorted) {
+    const where = hit.inDef ? ` in ${hit.inDef}` : "";
+    const depth = hit.level !== undefined && hit.level > 1 ? ` [depth ${hit.level}]` : "";
+    lines.push(`${hit.path}:L${hit.line}${where} (${hit.confidence} ${hit.score.toFixed(2)})${depth}`);
   }
   return fitBudget(lines, budgetTokens);
 }
