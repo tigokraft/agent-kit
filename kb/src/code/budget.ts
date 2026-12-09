@@ -71,6 +71,11 @@ function formatDefLine(def: CodeDef, prefix = ""): string {
   return `${indent}${prefix}L${def.line}-${def.endLine} ${def.kind} ${def.name}${parent}${sig}`;
 }
 
+function truncateLine(line: string, max = 160): string {
+  if (line.length <= max) return line;
+  return `${line.slice(0, max - 1)}…`;
+}
+
 export function formatOutline(
   path: string,
   defs: CodeDef[],
@@ -79,13 +84,20 @@ export function formatOutline(
 ): string {
   const lines: string[] = [`${path} (${defs.length} defs)`];
   if (note) {
-    lines.push(`kb: ${note.id} · ${note.title}${note.stale ? " [STALE]" : ""}`);
+    const noteHeader = `kb: ${note.id} · ${note.title}${note.stale ? " [STALE]" : ""}`;
     const bodyLines = note.body
       .split(/\r?\n/)
       .map((l) => l.trimEnd())
-      .filter((l, idx, arr) => l.length > 0 || (idx > 0 && idx < arr.length - 1))
-      .slice(0, 6);
-    for (const line of bodyLines) lines.push(`  ${line}`);
+      .filter((l) => l.trim().length > 0)
+      .slice(0, 2)
+      .map((l) => `  ${truncateLine(l, 160)}`);
+    const fullNoteLines = [noteHeader, ...bodyLines];
+    const maxNoteChars = Math.floor(Math.max(0, Math.floor(budgetTokens * CHARS_PER_TOKEN)) / 4);
+    if (fullNoteLines.join("\n").length <= maxNoteChars) {
+      lines.push(...fullNoteLines);
+    } else {
+      lines.push(noteHeader);
+    }
   }
   for (const def of defs) {
     lines.push(formatDefLine(def));

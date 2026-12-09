@@ -71,19 +71,29 @@ describe("formatOutline", () => {
     ]);
   });
 
-  test("includes note title, stale marker, and at most 6 body lines", () => {
-    const body = ["b1", "b2", "b3", "b4", "b5", "b6", "b7", "b8"].join("\n");
-    const out = formatOutline("kb/src/store.ts", defs, {
+  test("includes note title, stale marker, at most 2 truncated body lines, and caps note at quarter budget", () => {
+    const longLine = "a".repeat(200);
+    const body = [longLine, "b2", "b3"].join("\n");
+    const note = {
       id: "arch-store",
       title: "Store design",
       body,
       stale: true,
-    });
+    };
+    const out = formatOutline("kb/src/store.ts", defs, note);
     const lines = out.split("\n");
     expect(lines[0]).toBe("kb/src/store.ts (3 defs)");
     expect(lines[1]).toBe("kb: arch-store · Store design [STALE]");
-    expect(lines.slice(2, 8)).toEqual(["  b1", "  b2", "  b3", "  b4", "  b5", "  b6"]);
-    expect(out).not.toContain("b7");
+    expect(lines[2]).toBe(`  ${"a".repeat(159)}…`);
+    expect(lines[3]).toBe("  b2");
+    expect(out).not.toContain("b3");
+
+    // At tight budget 200 tokens (800 chars, quarter = 200 chars), note body (>160 chars) does not fit -> only kb: line
+    const tight = formatOutline("kb/src/store.ts", defs, note, 200);
+    const tightLines = tight.split("\n");
+    expect(tightLines[1]).toBe("kb: arch-store · Store design [STALE]");
+    expect(tightLines[2]).toBe("L10-40 class Store | export class Store {");
+    expect(tight).not.toContain("b2");
   });
 });
 
