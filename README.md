@@ -33,16 +33,25 @@ Each repo keeps `.kb/kb.jsonl` (committed); one global KB lives in `~/.kb/global
 
 The repo KB is the one of the git repo containing the working directory (or the `repo` argument), so a nested repo such as `server/` has its own `.kb`. Entry types: `map file arch decision convention lesson gotcha note todo`. Default id: `<type>-<slug(title)>` (60 chars) or `file-<slug(path)>` for a single-path file entry.
 
+**Code index:** deterministic tree-sitter index (TS/JS/TSX, Svelte, Astro, Go, Rust) stored in `.kb/index.db` next to the FTS index, refreshed incrementally by file mtime/size/sha1 on every lookup, never committed, no LLM. Grammars are vendored in `kb/grammars` (refresh with `bun kb/scripts/vendor-grammars.ts`); generated dirs and `.d.ts`/`.min.js` are skipped; calls resolved by name carry a confidence (inferred 0.95/0.85/0.55, ambiguous 0.2).
+
 ### MCP tools (server `kb`)
 
 | Tool | Does |
 | --- | --- |
 | `kb_map` | Repo overview + `id: title` index grouped by type, STALE marks. `scope`, `repo`. |
-| `kb_search` | Full-text search (keywords, any order) + `type`, `tags` (all must match), `path` (file or directory), `limit` (default 10, per scope), `scope`. Returns ids + snippets. |
+| `kb_search` | Full-text search (keywords, any order) + `type`, `tags` (all must match), `path` (file or directory), `limit` (default 10, per scope), `scope`. Returns ids + snippets, adds a symbols section, and suggests real index words on zero hits. |
 | `kb_get` | Full entries by `ids`. |
 | `kb_put` | Create/update (`type`, `title`, `body` required; same `id` = update; default scope repo, global outside a repo). Computes `hashes` from `paths`. |
 | `kb_delete` | Delete entries by `ids`. |
 | `kb_stale` | Repo entries whose linked files changed or disappeared. |
+| `kb_outline` | File defs + KB note as `file:line` text within `budget` (200..20000, default 2000). |
+| `kb_def` | Symbol definitions as `file:line` ranges, signatures, and file KB notes within `budget` (default 2000). |
+| `kb_callers` | Callers of a symbol as `file:line` sites with enclosing def, confidence, and text-only mentions (`depth` 1..3, `budget` default 2000). |
+| `kb_callees` | Symbols called inside a function or method as `file:line` sites with confidence within `budget` (default 2000). |
+| `kb_importers` | Files importing a repo-relative path as `file:line` edges within `budget` (default 2000). |
+| `kb_imports` | Imports of a repo-relative file as `file:line` edges within `budget` (default 2000). |
+| `kb_section` | Markdown sections matching a heading as `file:line` text within `budget` (default 2000). |
 
 Check the server: `bun kb/scripts/list-tools.ts`.
 
@@ -55,6 +64,14 @@ kb map                                                              rebuild the 
 kb extract <transcript.jsonl> [--force]                             pull lessons/decisions from a Claude session via agy
 echo <body> | kb put --type t --title t [--tags a,b] [--paths x,y] [--scope global]
 kb search <query> | kb get <id...> | kb stale | kb reindex
+kb outline <path> [--budget n] [--repo path]                        file defs + KB note (file:line)
+kb def <name> [--budget n] [--repo path]                            symbol definitions + file KB notes
+kb callers <name> [--depth n] [--budget n] [--repo path]            callers + text-only mentions cross-check
+kb callees <name> [--budget n] [--repo path]                        callees inside a function/method
+kb importers <path> [--budget n] [--repo path]                      files importing path
+kb imports <path> [--budget n] [--repo path]                        imports of path
+kb section <heading> [--budget n] [--repo path]                     markdown section matching heading
+kb code-stats [--repo path]                                         refresh code index and print stats
 kb sync                                                             commit + pull + push ~/.kb/global
 ```
 
@@ -95,7 +112,7 @@ cd kb && bun install && bun test
 bun run typecheck   # tsc --noEmit over kb/, bin/ and hooks/
 ```
 
-Covers the store (byte-identical round trip on copies of the real `kb.jsonl` files when present under `~/dev/TarnFS` and `~/.kb/global`), FTS search, put/get/delete, stale detection, the MCP server over stdio, the CLI, bootstrap/extract/sync with a fake `agy`, the guard (main vs subagent, on/off, shell write detection), and `agy-run` (arguments, report format, failures) with a fake `agy`.
+Covers the store (byte-identical round trip on copies of the real `kb.jsonl` files when present under `~/dev/TarnFS` and `~/.kb/global`), FTS search, put/get/delete, stale detection, the code index (parsing, incremental refresh, outline/def/callers/callees/importers/imports/section, confidence), the MCP server over stdio, the CLI, bootstrap/extract/sync with a fake `agy`, the guard (main vs subagent, on/off, shell write detection), and `agy-run` (arguments, report format, failures) with a fake `agy`.
 
 Environment: `KB_HOME` (default `~/.kb`), `KB_GLOBAL_DIR`, `KB_AGY_MODEL` (default `gemini-4-hydrogen-medium`), `AGY_BIN`, `AGY_RUN_MODEL`.
 
