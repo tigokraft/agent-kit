@@ -9,7 +9,7 @@ import {
   renderImporters,
   renderImports,
   renderOutline,
-  renderSearch,
+  renderSearchWithCode,
   renderSection,
   renderStale,
 } from "./format.ts";
@@ -160,19 +160,28 @@ export async function run(argv: string[], out: (s: string) => void = console.log
 
     case "search": {
       const scope = (str(flags.scope) as "repo" | "global" | "all" | undefined) ?? "all";
-      const hits = storesFor(openKb(repo), scope).flatMap((store) =>
-        store
-          .search({
-            query: pos.join(" "),
-            type: str(flags.type) as EntryType | undefined,
-            tags: list(flags.tags),
-            path: str(flags.path),
-            limit: flags.limit ? Number(flags.limit) : undefined,
-          })
-          .map((hit) => ({ store, hit })),
-      );
-      out(renderSearch(hits, { type: false }));
-      return 0;
+      const kb = openKb(repo);
+      try {
+        const stores = storesFor(kb, scope);
+        const query = pos.join(" ");
+        const hits = stores.flatMap((store) =>
+          store
+            .search({
+              query,
+              type: str(flags.type) as EntryType | undefined,
+              tags: list(flags.tags),
+              path: str(flags.path),
+              limit: flags.limit ? Number(flags.limit) : undefined,
+            })
+            .map((hit) => ({ store, hit })),
+        );
+        const repoStore = scope === "global" ? null : kb.repo;
+        out(await renderSearchWithCode(stores, repoStore, hits, query, { type: false }));
+        return 0;
+      } finally {
+        kb.repo?.close();
+        kb.global.close();
+      }
     }
 
     case "get": {

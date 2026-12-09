@@ -125,4 +125,12 @@ test("outline, def, callers, section, and code-stats work on a repo", async () =
   const stats = await kb(sb, ["code-stats"]);
   expect(stats.code).toBe(0);
   expect(stats.out).toContain("code index: 2 files, 2 defs, 1 calls");
+
+  const symSearch = await kb(sb, ["search", "startApp"]);
+  expect(symSearch.code).toBe(0);
+  expect(symSearch.out).toContain("symbols:\nsrc/app.ts:L3 function startApp");
+
+  const missSearch = await kb(sb, ["search", "gre"]);
+  expect(missSearch.code).toBe(0);
+  expect(missSearch.out).toContain("no hits; closest index words: greet");
 });
