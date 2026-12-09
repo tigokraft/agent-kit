@@ -114,7 +114,7 @@ test("outline, def, callers, section, and code-stats work on a repo", async () =
 
   const callers = await kb(sb, ["callers", "greet", "--depth", "1", "--budget", "500"]);
   expect(callers.code).toBe(0);
-  expect(callers.out).toContain("src/app.ts:L6 in startApp (inferred 0.95)");
+  expect(callers.out).toContain("src/app.ts:L6 greet in startApp (inferred 0.95)");
   expect(callers.out).toContain("text-only mentions: 3 (src/app.ts:L1, src/app.ts:L4, src/lib.ts:L1)");
 
   const section = await kb(sb, ["section", "Getting Started"]);
@@ -137,7 +137,7 @@ test("outline, def, callers, section, and code-stats work on a repo", async () =
   // Fix 6: --depth is clamped to 1..3
   const deepCallers = await kb(sb, ["callers", "greet", "--depth", "10"]);
   expect(deepCallers.code).toBe(0);
-  expect(deepCallers.out).toContain("src/app.ts:L6 in startApp");
+  expect(deepCallers.out).toContain("src/app.ts:L6 greet in startApp");
 
   // Fix 2: renderCallers total output fits within budget * 4 characters
   const tightCallers = await kb(sb, ["callers", "greet", "--budget", "30"]);

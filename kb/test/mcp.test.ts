@@ -154,7 +154,7 @@ test("code index tools and kb_search symbol/vocab enrichment work end to end", a
     expect(def).toContain("  kb: src/math.ts — addition helper");
 
     const callers = await call("kb_callers", { name: "addNumbers", repo: codeSb.repo });
-    expect(callers).toContain("src/app.ts:L6 in computeSum (inferred 0.95)");
+    expect(callers).toContain("src/app.ts:L6 addNumbers in computeSum (inferred 0.95)");
     expect(callers).toContain("text-only mentions: 3 (src/app.ts:L1, src/app.ts:L4, src/math.ts:L1)");
 
     const importers = await call("kb_importers", { path: "src/math.ts", repo: codeSb.repo });
