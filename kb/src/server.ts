@@ -39,14 +39,15 @@ const text = (t: string) => ({ content: [{ type: "text" as const, text: t }] });
 const fail = (e: unknown) => ({ content: [{ type: "text" as const, text: `error: ${(e as Error).message}` }], isError: true });
 
 async function withRepoStore(repoPath: string | undefined, fn: (store: KbStore) => Promise<string> | string) {
-  const kb = openKb(repoPath);
+  let kb: ReturnType<typeof openKb> | undefined;
   try {
+    kb = openKb(repoPath);
     return text(kb.repo ? await fn(kb.repo) : "Not inside a repo.");
   } catch (e) {
     return fail(e);
   } finally {
-    kb.repo?.close();
-    kb.global.close();
+    kb?.repo?.close();
+    kb?.global.close();
   }
 }
 
@@ -86,20 +87,21 @@ export function createServer(): McpServer {
       },
     },
     async ({ query, type: t, tags, path, limit, scope, repo: r }) => {
-      const kb = openKb(r);
+      let kb: ReturnType<typeof openKb> | undefined;
       try {
+        kb = openKb(r);
         // limit applies per scope: repo hits first, then global hits
         const stores = storesFor(kb, scope);
         const hits = stores.flatMap((store) =>
           store.search({ query, type: t, tags, path, limit }).map((hit) => ({ store, hit })),
         );
         const repoStore = scope === "global" ? null : kb.repo;
-        return text(await renderSearchWithCode(stores, repoStore, hits, query));
+        return text(await renderSearchWithCode(stores, repoStore, hits, query, { path }));
       } catch (e) {
         return fail(e);
       } finally {
-        kb.repo?.close();
-        kb.global.close();
+        kb?.repo?.close();
+        kb?.global.close();
       }
     },
   );
