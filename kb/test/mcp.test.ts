@@ -176,6 +176,49 @@ test("code index tools and kb_search symbol/vocab enrichment work end to end", a
     expect(miss).toContain("no hits; closest index words:");
     expect(miss).toContain("compute");
     expect(miss).toContain("arithmetic");
+
+    // Fix 3: normRepoPath normalizes inside-repo paths and rejects paths escaping root
+    const normOutline = await call("kb_outline", { path: "./src/../src/math.ts", repo: codeSb.repo });
+    expect(normOutline).toContain("src/math.ts (1 defs)");
+    expect(await call("kb_outline", { path: "../outside.ts", repo: codeSb.repo })).toBe("path outside repo");
+    expect(await call("kb_importers", { path: "../outside.ts", repo: codeSb.repo })).toBe("path outside repo");
+    expect(await call("kb_imports", { path: "../outside.ts", repo: codeSb.repo })).toBe("path outside repo");
+
+    // Fix 5: stop words / short non-identifier tokens are ignored; path filter restricts symbol hits
+    write(
+      join(codeSb.repo, "src/short.ts"),
+      [
+        "export function the(): void {}",
+        "export function go(): void {}",
+        "export function _x(): void {}",
+        "",
+      ].join("\n"),
+    );
+    const stopSearch = await call("kb_search", { query: "the go", repo: codeSb.repo });
+    expect(stopSearch).not.toContain("symbols:");
+    const underSymSearch = await call("kb_search", { query: "_x", repo: codeSb.repo });
+    expect(underSymSearch).toContain("symbols:\nsrc/short.ts:L3 function _x");
+    const pathFiltered = await call("kb_search", { query: "computeSum", path: "src/math.ts", repo: codeSb.repo });
+    expect(pathFiltered).not.toContain("src/app.ts");
+    const pathMatched = await call("kb_search", { query: "addNumbers", path: "src/math.ts", repo: codeSb.repo });
+    expect(pathMatched).toContain("symbols:\nsrc/math.ts:L1 function addNumbers");
+
+    // Fix 1: $effect identifier boundaries and 10-location cap in textOnlyMentions
+    const effectLines = Array.from({ length: 12 }, (_, i) => `const ref${i} = $effect;`);
+    write(
+      join(codeSb.repo, "src/svelte_like.ts"),
+      [
+        "export function $effect(): void {}",
+        "const notMatch1 = my$effect;",
+        "const notMatch2 = $effect2;",
+        ...effectLines,
+        "",
+      ].join("\n"),
+    );
+    const effectCallers = await call("kb_callers", { name: "$effect", repo: codeSb.repo });
+    expect(effectCallers).toContain("text-only mentions: 13 (");
+    const listed = effectCallers.match(/\(([^)]+)\)/)?.[1].split(", ") ?? [];
+    expect(listed.length).toBe(10);
   } finally {
     rmSync(join(codeSb.repo, ".."), { recursive: true, force: true });
   }

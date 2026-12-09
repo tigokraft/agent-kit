@@ -133,4 +133,22 @@ test("outline, def, callers, section, and code-stats work on a repo", async () =
   const missSearch = await kb(sb, ["search", "gre"]);
   expect(missSearch.code).toBe(0);
   expect(missSearch.out).toContain("no hits; closest index words: greet");
+
+  // Fix 6: --depth is clamped to 1..3
+  const deepCallers = await kb(sb, ["callers", "greet", "--depth", "10"]);
+  expect(deepCallers.code).toBe(0);
+  expect(deepCallers.out).toContain("src/app.ts:L6 in startApp");
+
+  // Fix 2: renderCallers total output fits within budget * 4 characters
+  const tightCallers = await kb(sb, ["callers", "greet", "--budget", "30"]);
+  expect(tightCallers.code).toBe(0);
+  expect(tightCallers.out.trimEnd().length).toBeLessThanOrEqual(30 * 4);
+  expect(tightCallers.out).toContain("text-only mentions: 3");
+
+  // Fix 3: paths escaping repo root print "path outside repo"
+  for (const sub of ["outline", "importers", "imports"]) {
+    const esc = await kb(sb, [sub, "../outside.ts"]);
+    expect(esc.code).toBe(0);
+    expect(esc.out.trim()).toBe("path outside repo");
+  }
 });

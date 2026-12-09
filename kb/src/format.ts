@@ -1,7 +1,9 @@
 // Text rendering shared by the MCP tools and the CLI.
 import { readFileSync } from "node:fs";
-import { isAbsolute, join, relative } from "node:path";
+import { isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import {
+  CHARS_PER_TOKEN,
+  DEFAULT_BUDGET_TOKENS,
   formatCalls,
   formatDefs,
   formatImports,
@@ -80,23 +82,44 @@ export function renderStale(store: KbStore): string {
     .join("\n");
 }
 
-function normRepoPath(root: string, p: string): string {
-  let q = p.trim();
-  if (isAbsolute(q)) {
-    const rel = relative(root, q);
-    if (!rel.startsWith("..")) q = rel;
-  }
-  return q.replace(/^\.\//, "").replace(/\/+$/, "");
+function normRepoPath(root: string, p: string): string | null {
+  const absRoot = resolve(root);
+  const absPath = resolve(absRoot, p.trim());
+  const rel = relative(absRoot, absPath);
+  if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return null;
+  const posixRel = (sep === "/" ? rel : rel.split(sep).join("/")).replace(/\/+$/, "");
+  return posix.normalize(posixRel || ".");
 }
 
 function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function textOnlyMentions(root: string, files: string[], name: string, hits: CallHit[]): string {
-  if (!name) return "text-only mentions: 0";
-  const reported = new Set(hits.map((h) => `${h.path}:${h.line}`));
-  const re = new RegExp(`\\b${escapeRegExp(name)}\\b`);
+function formatMentionsLine(total: number, mentions: string[]): string {
+  if (total === 0) return "text-only mentions: 0";
+  return mentions.length > 0
+    ? `text-only mentions: ${total} (${mentions.join(", ")})`
+    : `text-only mentions: ${total}`;
+}
+
+function collectTextOnlyMentions(
+  root: string,
+  files: string[],
+  name: string,
+  hits: CallHit[],
+): { total: number; mentions: string[] } {
+  if (!name) return { total: 0, mentions: [] };
+  const reportedByFile = new Map<string, Set<number>>();
+  for (const h of hits) {
+    let set = reportedByFile.get(h.path);
+    if (!set) {
+      set = new Set<number>();
+      reportedByFile.set(h.path, set);
+    }
+    set.add(h.line);
+  }
+  const re = new RegExp(`(?<![A-Za-z0-9_$])${escapeRegExp(name)}(?![A-Za-z0-9_$])`);
+  let total = 0;
   const mentions: string[] = [];
   for (const filePath of files) {
     let raw: string;
@@ -105,21 +128,26 @@ function textOnlyMentions(root: string, files: string[], name: string, hits: Cal
     } catch {
       continue;
     }
+    if (!raw.includes(name)) continue;
     const lines = raw.split(/\r?\n/);
+    const reportedLines = reportedByFile.get(filePath);
+    if (reportedLines && reportedLines.size >= lines.length) continue;
     for (let i = 0; i < lines.length; i++) {
       const lineNo = i + 1;
-      if (reported.has(`${filePath}:${lineNo}`)) continue;
-      if (re.test(lines[i])) mentions.push(`${filePath}:L${lineNo}`);
+      if (reportedLines?.has(lineNo)) continue;
+      if (re.test(lines[i])) {
+        total++;
+        if (mentions.length < 10) mentions.push(`${filePath}:L${lineNo}`);
+      }
     }
   }
-  return mentions.length > 0
-    ? `text-only mentions: ${mentions.length} (${mentions.slice(0, 10).join(", ")})`
-    : "text-only mentions: 0";
+  return { total, mentions };
 }
 
 export async function renderOutline(store: KbStore, path: string, budget?: number): Promise<string> {
   if (!store.root) return "Not inside a repo.";
   const p = normRepoPath(store.root, path);
+  if (p === null) return "path outside repo";
   const idx = await codeIndexFor(store);
   const defs = idx.outline(p);
   const fileEntry = store.load().find((e) => e.type === "file" && e.paths?.includes(p));
@@ -156,8 +184,23 @@ export async function renderCallers(store: KbStore, name: string, depth = 1, bud
   if (!store.root) return "Not inside a repo.";
   const idx = await codeIndexFor(store);
   const hits = idx.callers(name, depth);
-  const formatted = formatCalls(`callers of ${name}`, hits, budget);
-  const mentionLine = textOnlyMentions(store.root, idx.indexedFiles(), name, hits);
+  const { total, mentions } = collectTextOnlyMentions(store.root, idx.indexedFiles(), name, hits);
+  const budgetTokens = budget ?? DEFAULT_BUDGET_TOKENS;
+  const maxChars = Math.max(0, Math.floor(budgetTokens * CHARS_PER_TOKEN));
+  const shown = [...mentions];
+  let mentionLine = formatMentionsLine(total, shown);
+  while (shown.length > 0 && 1 + mentionLine.length > maxChars) {
+    shown.pop();
+    mentionLine = formatMentionsLine(total, shown);
+  }
+  let callsBudget = Math.max(0, Math.floor((maxChars - 1 - mentionLine.length) / CHARS_PER_TOKEN));
+  let formatted = formatCalls(`callers of ${name}`, hits, callsBudget);
+  while (shown.length > 0 && formatted.length + 1 + mentionLine.length > maxChars) {
+    shown.pop();
+    mentionLine = formatMentionsLine(total, shown);
+    callsBudget = Math.max(0, Math.floor((maxChars - 1 - mentionLine.length) / CHARS_PER_TOKEN));
+    formatted = formatCalls(`callers of ${name}`, hits, callsBudget);
+  }
   return `${formatted}\n${mentionLine}`;
 }
 
@@ -170,6 +213,7 @@ export async function renderCallees(store: KbStore, name: string, budget?: numbe
 export async function renderImporters(store: KbStore, path: string, budget?: number): Promise<string> {
   if (!store.root) return "Not inside a repo.";
   const p = normRepoPath(store.root, path);
+  if (p === null) return "path outside repo";
   const idx = await codeIndexFor(store);
   return formatImports(`importers of ${p}`, idx.importers(p), budget);
 }
@@ -177,6 +221,7 @@ export async function renderImporters(store: KbStore, path: string, budget?: num
 export async function renderImports(store: KbStore, path: string, budget?: number): Promise<string> {
   if (!store.root) return "Not inside a repo.";
   const p = normRepoPath(store.root, path);
+  if (p === null) return "path outside repo";
   const idx = await codeIndexFor(store);
   return formatImports(`imports of ${p}`, idx.imports(p), budget);
 }
@@ -260,12 +305,30 @@ function suggestWords(query: string, vocab: Iterable<string>): string[] {
   return ranked.slice(0, 12).map((r) => r.tok);
 }
 
+const STOP_WORDS = new Set([
+  "the", "and", "for", "are", "but", "not", "you", "all", "can", "had", "her", "was", "one", "our", "out",
+  "has", "his", "how", "its", "may", "new", "now", "old", "see", "two", "way", "who", "did", "get", "let",
+  "put", "say", "she", "too", "use", "with", "from", "this", "that", "have", "they", "will", "what", "when",
+  "make", "like", "time", "just", "know", "take", "into", "year", "your", "good", "some", "them", "than",
+  "then", "look", "only", "come", "over", "such", "also", "back", "work", "well", "even", "want", "give",
+  "most", "find", "here", "many", "must", "much", "more", "very", "were", "been", "each", "which", "their",
+  "there", "where", "about", "would", "could", "should", "these", "those", "other", "being", "after",
+  "first", "still", "under", "while", "never", "before", "through", "between", "because", "without",
+  "against",
+]);
+
+function looksLikeIdentifier(tok: string): boolean {
+  if (!/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(tok)) return false;
+  if (STOP_WORDS.has(tok.toLowerCase())) return false;
+  return tok.length >= 3 || tok.includes("_") || tok.includes("$") || /[a-z][A-Z]/.test(tok);
+}
+
 export async function renderSearchWithCode(
   stores: KbStore[],
   repoStore: KbStore | null,
   hits: { store: KbStore; hit: SearchHit }[],
   query?: string,
-  opts: { type?: boolean } = {},
+  opts: { type?: boolean; path?: string } = {},
 ): Promise<string> {
   const trimmed = query?.trim() ?? "";
   if (!repoStore || !trimmed) {
@@ -273,21 +336,26 @@ export async function renderSearchWithCode(
   }
 
   const idx = await codeIndexFor(repoStore);
-  const idTokens = [
-    ...new Set(trimmed.split(/[^A-Za-z0-9_$]+/).filter((tok) => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(tok))),
-  ];
+  const idTokens = [...new Set(trimmed.split(/[^A-Za-z0-9_$]+/).filter(looksLikeIdentifier))];
+  const pathFilter =
+    opts.path && repoStore.root ? normRepoPath(repoStore.root, opts.path) : opts.path?.replace(/^\.\//, "").replace(/\/+$/, "");
   const seen = new Set<string>();
   const symHits: DefHit[] = [];
-  for (const tok of idTokens) {
-    for (const d of idx.defs(tok)) {
-      if (d.name !== tok) continue;
-      const key = `${d.path}\0${d.line}\0${d.name}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      symHits.push(d);
+  if (pathFilter !== null) {
+    for (const tok of idTokens) {
+      for (const d of idx.defs(tok)) {
+        if (d.name !== tok) continue;
+        if (pathFilter && pathFilter !== "." && d.path !== pathFilter && !d.path.startsWith(`${pathFilter}/`)) {
+          continue;
+        }
+        const key = `${d.path}\0${d.line}\0${d.name}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        symHits.push(d);
+        if (symHits.length >= 5) break;
+      }
       if (symHits.length >= 5) break;
     }
-    if (symHits.length >= 5) break;
   }
 
   if (hits.length === 0 && symHits.length === 0) {

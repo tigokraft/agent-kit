@@ -164,19 +164,20 @@ export async function run(argv: string[], out: (s: string) => void = console.log
       try {
         const stores = storesFor(kb, scope);
         const query = pos.join(" ");
+        const pathFilter = str(flags.path);
         const hits = stores.flatMap((store) =>
           store
             .search({
               query,
               type: str(flags.type) as EntryType | undefined,
               tags: list(flags.tags),
-              path: str(flags.path),
+              path: pathFilter,
               limit: flags.limit ? Number(flags.limit) : undefined,
             })
             .map((hit) => ({ store, hit })),
         );
         const repoStore = scope === "global" ? null : kb.repo;
-        out(await renderSearchWithCode(stores, repoStore, hits, query, { type: false }));
+        out(await renderSearchWithCode(stores, repoStore, hits, query, { type: false, path: pathFilter }));
         return 0;
       } finally {
         kb.repo?.close();
@@ -228,7 +229,8 @@ export async function run(argv: string[], out: (s: string) => void = console.log
       }
       const depth = parseOptionalInt(flags.depth, "depth", 1);
       if (depth === null) return 1;
-      return withRepo(repo, out, (store) => renderCallers(store, pos[0], depth ?? 1, budget));
+      const clampedDepth = Math.min(3, Math.max(1, depth ?? 1));
+      return withRepo(repo, out, (store) => renderCallers(store, pos[0], clampedDepth, budget));
     }
 
     case "callees":
