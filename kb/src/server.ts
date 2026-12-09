@@ -1,15 +1,28 @@
 #!/usr/bin/env bun
-// MCP stdio server "kb": kb_map, kb_search, kb_get, kb_put, kb_delete, kb_stale.
+// MCP stdio server "kb": KB note tools + deterministic code index query tools.
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
-import { renderGet, renderMap, renderSearch, renderStale } from "./format.ts";
+import {
+  renderCallers,
+  renderCallees,
+  renderDef,
+  renderGet,
+  renderImporters,
+  renderImports,
+  renderMap,
+  renderOutline,
+  renderSearchWithCode,
+  renderSection,
+  renderStale,
+} from "./format.ts";
 import { TYPES, openKb, putStore, storesFor, type Entry, type KbStore } from "./store.ts";
 
 export const INSTRUCTIONS = `Shared knowledge base for this repo (committed in .kb/) and for all repos (global).
 It exists to save tokens: other agents already wrote down what they learned.
 - Starting work in a repo: call kb_map once.
 - Before reading or grepping source files: kb_search (use path= for a file/dir). Only open files the KB doesn't answer.
+- Before reading a source file: call kb_outline (or kb_def / kb_callers for a symbol), then read only the line ranges needed. When writing a brief for another agent or subagent, copy this rule into it.
 - Entries marked STALE: their linked file changed. Verify against the file, then kb_put the corrected entry.
 - After learning anything non-obvious (a fix that took effort, a trap, a decision and its reason, a convention), kb_put it. Repo-specific → scope repo; applies across projects → scope global.
 - Writing style: terse bullets, one concept per entry, link paths when it is about specific files. Prefer updating an existing entry (same id) over creating a near-duplicate.`;
@@ -20,9 +33,22 @@ const repo = z
   .string()
   .optional()
   .describe("Absolute path inside the repo. Only needed if the server picked the wrong repo.");
+const budget = z.number().int().min(200).max(20000).optional().describe("Token budget (200..20000, default 2000).");
 
 const text = (t: string) => ({ content: [{ type: "text" as const, text: t }] });
 const fail = (e: unknown) => ({ content: [{ type: "text" as const, text: `error: ${(e as Error).message}` }], isError: true });
+
+async function withRepoStore(repoPath: string | undefined, fn: (store: KbStore) => Promise<string> | string) {
+  const kb = openKb(repoPath);
+  try {
+    return text(kb.repo ? await fn(kb.repo) : "Not inside a repo.");
+  } catch (e) {
+    return fail(e);
+  } finally {
+    kb.repo?.close();
+    kb.global.close();
+  }
+}
 
 export function createServer(): McpServer {
   const server = new McpServer({ name: "kb", version: "1.0.0" }, { instructions: INSTRUCTIONS });
@@ -60,14 +86,20 @@ export function createServer(): McpServer {
       },
     },
     async ({ query, type: t, tags, path, limit, scope, repo: r }) => {
+      const kb = openKb(r);
       try {
         // limit applies per scope: repo hits first, then global hits
-        const hits = storesFor(openKb(r), scope).flatMap((store) =>
+        const stores = storesFor(kb, scope);
+        const hits = stores.flatMap((store) =>
           store.search({ query, type: t, tags, path, limit }).map((hit) => ({ store, hit })),
         );
-        return text(renderSearch(hits));
+        const repoStore = scope === "global" ? null : kb.repo;
+        return text(await renderSearchWithCode(stores, repoStore, hits, query));
       } catch (e) {
         return fail(e);
+      } finally {
+        kb.repo?.close();
+        kb.global.close();
       }
     },
   );
@@ -159,14 +191,106 @@ export function createServer(): McpServer {
       description: "List repo entries whose linked files changed or disappeared since they were written.",
       inputSchema: { repo },
     },
-    async ({ repo: r }) => {
-      try {
-        const { repo: store } = openKb(r);
-        return text(store ? renderStale(store) : "Not inside a repo.");
-      } catch (e) {
-        return fail(e);
-      }
+    async ({ repo: r }) => withRepoStore(r, (store) => renderStale(store)),
+  );
+
+  server.registerTool(
+    "kb_outline",
+    {
+      description:
+        "File outline (defs with line ranges and signatures + the file's KB note) as file:line text within a token budget (default 2000). Use this before reading whole files so you only read the line ranges needed.",
+      inputSchema: {
+        path: z.string().describe("Repo-relative file path."),
+        budget,
+        repo,
+      },
     },
+    async ({ path, budget: b, repo: r }) => withRepoStore(r, (store) => renderOutline(store, path, b)),
+  );
+
+  server.registerTool(
+    "kb_def",
+    {
+      description:
+        "Find symbol definitions as file:line ranges, signatures, and file KB notes within a token budget (default 2000). Use this instead of reading whole files or grepping to locate a definition.",
+      inputSchema: {
+        name: z.string().describe("Symbol name."),
+        budget,
+        repo,
+      },
+    },
+    async ({ name, budget: b, repo: r }) => withRepoStore(r, (store) => renderDef(store, name, b)),
+  );
+
+  server.registerTool(
+    "kb_callers",
+    {
+      description:
+        "Find callers of a symbol as file:line sites with enclosing def, confidence, and a text-only mentions cross-check within a token budget (default 2000). Use this instead of grepping for symbol references.",
+      inputSchema: {
+        name: z.string().describe("Symbol name."),
+        depth: z.number().int().min(1).max(3).optional().describe("Call depth 1..3 (default 1)."),
+        budget,
+        repo,
+      },
+    },
+    async ({ name, depth, budget: b, repo: r }) => withRepoStore(r, (store) => renderCallers(store, name, depth ?? 1, b)),
+  );
+
+  server.registerTool(
+    "kb_callees",
+    {
+      description:
+        "Find symbols called inside a function or method as file:line sites with confidence within a token budget (default 2000). Use this instead of reading whole function bodies.",
+      inputSchema: {
+        name: z.string().describe("Enclosing function or method name."),
+        budget,
+        repo,
+      },
+    },
+    async ({ name, budget: b, repo: r }) => withRepoStore(r, (store) => renderCallees(store, name, b)),
+  );
+
+  server.registerTool(
+    "kb_importers",
+    {
+      description:
+        "Find files importing a repo-relative path as file:line edges within a token budget (default 2000). Use this instead of grepping for imports.",
+      inputSchema: {
+        path: z.string().describe("Repo-relative target file path."),
+        budget,
+        repo,
+      },
+    },
+    async ({ path, budget: b, repo: r }) => withRepoStore(r, (store) => renderImporters(store, path, b)),
+  );
+
+  server.registerTool(
+    "kb_imports",
+    {
+      description:
+        "List imports of a repo-relative file as file:line edges within a token budget (default 2000). Use this instead of reading whole files to inspect dependencies.",
+      inputSchema: {
+        path: z.string().describe("Repo-relative source file path."),
+        budget,
+        repo,
+      },
+    },
+    async ({ path, budget: b, repo: r }) => withRepoStore(r, (store) => renderImports(store, path, b)),
+  );
+
+  server.registerTool(
+    "kb_section",
+    {
+      description:
+        "Extract markdown sections matching a heading as file:line text within a token budget (default 2000). Use this instead of reading whole markdown files or grepping docs.",
+      inputSchema: {
+        heading: z.string().describe("Markdown heading text (exact case-insensitive, or substring)."),
+        budget,
+        repo,
+      },
+    },
+    async ({ heading, budget: b, repo: r }) => withRepoStore(r, (store) => renderSection(store, heading, b)),
   );
 
   return server;

@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import { rmSync } from "node:fs";
 import { join } from "node:path";
-import { sandbox } from "./helpers.ts";
+import { sandbox, write } from "./helpers.ts";
 
 const server = join(import.meta.dir, "../src/server.ts");
 const sb = sandbox();
@@ -41,13 +42,28 @@ beforeAll(async () => {
   const init = await rpc("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "test", version: "0" } });
   expect(init.result.serverInfo.name).toBe("kb");
   expect(init.result.instructions).toContain("call kb_map once");
+  expect(init.result.instructions).toContain("kb_outline");
   (proc.stdin as any).write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
 });
 afterAll(() => proc.kill());
 
-test("tools/list exposes the six kb tools", async () => {
+test("tools/list exposes all 13 kb tools", async () => {
   const res = await rpc("tools/list");
-  expect(res.result.tools.map((t: any) => t.name).sort()).toEqual(["kb_delete", "kb_get", "kb_map", "kb_put", "kb_search", "kb_stale"]);
+  expect(res.result.tools.map((t: any) => t.name).sort()).toEqual([
+    "kb_callees",
+    "kb_callers",
+    "kb_def",
+    "kb_delete",
+    "kb_get",
+    "kb_importers",
+    "kb_imports",
+    "kb_map",
+    "kb_outline",
+    "kb_put",
+    "kb_search",
+    "kb_section",
+    "kb_stale",
+  ]);
   const put = res.result.tools.find((t: any) => t.name === "kb_put");
   expect(put.inputSchema.required).toEqual(["type", "title", "body"]);
   expect(put.inputSchema.properties.type.enum).toContain("decision");
@@ -79,4 +95,88 @@ test("limit applies per scope", async () => {
   const out = await call("kb_search", { query: "widget", limit: 2 });
   expect(out.split("\n").filter((l) => l.startsWith("[repo]")).length).toBe(2);
   expect(out.split("\n").filter((l) => l.startsWith("[global]")).length).toBe(2);
+});
+
+test("code index tools and kb_search symbol/vocab enrichment work end to end", async () => {
+  const codeSb = sandbox();
+  try {
+    write(
+      join(codeSb.repo, "src/math.ts"),
+      [
+        "export function addNumbers(a: number, b: number): number {",
+        "  return a + b;",
+        "}",
+        "",
+      ].join("\n"),
+    );
+    write(
+      join(codeSb.repo, "src/app.ts"),
+      [
+        'import { addNumbers } from "./math";',
+        "",
+        "export function computeSum(): number {",
+        "  const ref = addNumbers;",
+        "  void ref;",
+        "  return addNumbers(2, 3);",
+        "}",
+        "",
+      ].join("\n"),
+    );
+    write(
+      join(codeSb.repo, "README.md"),
+      [
+        "# Sample App",
+        "",
+        "## Usage Guide",
+        "Call `computeSum()` to add two numbers.",
+        "",
+        "## Other",
+        "Ignore me.",
+        "",
+      ].join("\n"),
+    );
+
+    await call("kb_put", {
+      type: "file",
+      title: "src/math.ts — addition helper",
+      body: "- pure arithmetic",
+      paths: ["src/math.ts"],
+      repo: codeSb.repo,
+    });
+
+    const outline = await call("kb_outline", { path: "src/math.ts", repo: codeSb.repo });
+    expect(outline).toContain("src/math.ts (1 defs)");
+    expect(outline).toContain("kb: file-src-math-ts · src/math.ts — addition helper");
+    expect(outline).toContain("L1-3 function addNumbers");
+
+    const def = await call("kb_def", { name: "addNumbers", repo: codeSb.repo });
+    expect(def).toContain("src/math.ts:L1-3 function addNumbers");
+    expect(def).toContain("  kb: src/math.ts — addition helper");
+
+    const callers = await call("kb_callers", { name: "addNumbers", repo: codeSb.repo });
+    expect(callers).toContain("src/app.ts:L6 in computeSum (inferred 0.95)");
+    expect(callers).toContain("text-only mentions: 3 (src/app.ts:L1, src/app.ts:L4, src/math.ts:L1)");
+
+    const importers = await call("kb_importers", { path: "src/math.ts", repo: codeSb.repo });
+    expect(importers).toContain("src/app.ts:L1 ./math -> src/math.ts");
+
+    const section = await call("kb_section", { heading: "Usage Guide", repo: codeSb.repo });
+    expect(section).toContain("README.md:L3 ## Usage Guide");
+    expect(section).toContain("Call `computeSum()` to add two numbers.");
+    expect(section).not.toContain("Ignore me.");
+
+    const symOnly = await call("kb_search", { query: "computeSum", repo: codeSb.repo });
+    expect(symOnly).toContain("symbols:\nsrc/app.ts:L3 function computeSum");
+
+    const both = await call("kb_search", { query: "arithmetic addNumbers", repo: codeSb.repo });
+    expect(both).toContain("[repo] file-src-math-ts");
+    expect(both).toContain("symbols:\nsrc/math.ts:L1 function addNumbers");
+
+    const miss = await call("kb_search", { query: "arithm comput", repo: codeSb.repo });
+    expect(miss).toContain("no hits; closest index words:");
+    expect(miss).toContain("compute");
+    expect(miss).toContain("arithmetic");
+  } finally {
+    rmSync(join(codeSb.repo, ".."), { recursive: true, force: true });
+  }
 });
