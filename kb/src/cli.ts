@@ -13,14 +13,18 @@ import {
   renderSection,
   renderStale,
 } from "./format.ts";
-import { bootstrap, extract, sync, writeMap } from "./ops.ts";
-import { TYPES, openKb, putStore, storesFor, type Entry, type EntryType, type KbStore } from "./store.ts";
+import { runHarvest } from "./code/comments.ts";
+import { renderDocsReport, runDocs } from "./docs.ts";
+import { bootstrap, extract, parseProviders, sync, writeMap } from "./ops.ts";
+import type { Effort } from "./workers/types.ts";
+import { TYPES, openKb, putStore, storesFor, type Entry, type EntryType, type KbStore, type PutInput } from "./store.ts";
 
 export const HELP = `kb — AI knowledge base
-  kb bootstrap [--force] [--model m] [--concurrency n] [--repo path]   summarize repo files via agy into .kb/
-  kb refresh                                                          same, only new/stale files
+  kb bootstrap [--force] [--providers a,b] [--model m] [--effort e] [--concurrency n] [--repo path]
+                                                                      summarize repo files (fan-out, default provider agy) into .kb/
+  kb refresh                                                          same, only new/stale files (refreshes the code index first)
   kb map                                                              rebuild the repo overview entry
-  kb extract <transcript.jsonl> [--force]                             pull lessons/decisions from a Claude session via agy
+  kb extract <transcript.jsonl> [--force] [--providers a,b]           pull lessons/decisions from a Claude session
   echo <body> | kb put --type t --title t [--tags a,b] [--paths x,y] [--scope global]
   kb search <query> | kb get <id...> | kb stale | kb reindex
   kb outline <path> [--budget n] [--repo path]                        file defs + KB note (file:line)
@@ -31,13 +35,15 @@ export const HELP = `kb — AI knowledge base
   kb imports <path> [--budget n] [--repo path]                        imports of path
   kb section <heading> [--budget n] [--repo path]                     markdown section matching heading
   kb code-stats [--repo path]                                         refresh code index and print stats
+  kb harvest [--dry-run] [--repo path]                                WHY/NOTE/HACK/FIXME/SAFETY/INVARIANT comments -> entries (no LLM)
+  kb docs [--providers a,b] [--model m] [--force] [--repo path]       docs (README, docs/, plans, ADRs, SKILL.md, CLAUDE.md...) -> entries via fan-out
   kb sync                                                             commit + pull + push ~/.kb/global`;
 
 export const PUT_USAGE =
-  "usage: echo <body> | kb put --type <t> --title <t> [--tags a,b] [--paths x,y] [--id id] [--scope global]";
+  "usage: echo <body> | kb put --type <t> --title <t> [--tags a,b] [--paths x,y] [--id id] [--scope global] [--source s] [--confidence c] [--verified YYYY-MM-DD]";
 
 const VALUE_FLAGS = new Set([
-  "model", "concurrency", "repo", "type", "title", "tags", "paths", "id", "scope", "author", "limit", "path", "depth", "budget",
+  "model", "effort", "providers", "concurrency", "repo", "type", "title", "tags", "paths", "id", "scope", "author", "source", "confidence", "verified", "limit", "path", "depth", "budget",
 ]);
 
 export interface Parsed {
@@ -114,13 +120,19 @@ export async function run(argv: string[], out: (s: string) => void = console.log
 
     case "bootstrap":
     case "refresh":
-      await bootstrap({
+      const r = await bootstrap({
         repo,
         force: flags.force === true,
         model: str(flags.model),
+        effort: str(flags.effort) as Effort | undefined,
+        providers: parseProviders(str(flags.providers)),
         concurrency: flags.concurrency ? Number(flags.concurrency) : undefined,
         refresh: cmd === "refresh",
       });
+      if (r.aborted) {
+        console.error(`kb ${cmd} aborted: ${r.aborted}${r.runDir ? `\nrun dir: ${r.runDir}` : ""}`);
+        return 1;
+      }
       return 0;
 
     case "map":
@@ -132,8 +144,49 @@ export async function run(argv: string[], out: (s: string) => void = console.log
         console.error("usage: kb extract <transcript.jsonl>");
         return 1;
       }
-      await extract(pos[0], { force: flags.force === true, model: str(flags.model) });
+      await extract(pos[0], {
+        force: flags.force === true,
+        model: str(flags.model),
+        effort: str(flags.effort) as Effort | undefined,
+        providers: parseProviders(str(flags.providers)),
+      });
       return 0;
+
+    case "harvest": {
+      const kb = openKb(repo);
+      try {
+        if (!kb.repo) {
+          out("Not inside a repo.");
+          return 1;
+        }
+        const dry = flags["dry-run"] === true;
+        const r = runHarvest(kb.repo, { dryRun: dry });
+        if (dry) {
+          for (const e of r.entries) out(`[${e.type}] ${e.id}  ${e.title}\n    ${e.paths[0]}  ${e.body.split("\n").pop()}`);
+          out(`dry run: ${r.entries.length} comments, ${r.written} would be written, ${r.deleted.length} would be deleted`);
+        } else out(`harvest: ${r.entries.length} comments, ${r.written} written, ${r.unchanged} unchanged, ${r.deleted.length} deleted`);
+        return 0;
+      } finally {
+        kb.repo?.close();
+        kb.global.close();
+      }
+    }
+
+    case "docs": {
+      const kb = openKb(repo);
+      try {
+        if (!kb.repo) {
+          out("Not inside a repo.");
+          return 1;
+        }
+        const r = await runDocs(kb.repo, { providers: parseProviders(str(flags.providers)), model: str(flags.model), force: flags.force === true });
+        out(renderDocsReport(r));
+        return r.aborted ? 1 : 0;
+      } finally {
+        kb.repo?.close();
+        kb.global.close();
+      }
+    }
 
     case "put": {
       if (flags.help === true) {
@@ -153,7 +206,7 @@ export async function run(argv: string[], out: (s: string) => void = console.log
       }
       const scope = str(flags.scope) as "repo" | "global" | undefined;
       const store = putStore(openKb(repo), scope);
-      const e = store.put({ type, title, body, tags: list(flags.tags), paths: list(flags.paths), id: str(flags.id), author: str(flags.author) || "cli" });
+      const e = store.put({ type, title, body, tags: list(flags.tags), paths: list(flags.paths), id: str(flags.id), author: str(flags.author) || "cli", source: str(flags.source) as PutInput["source"], confidence: str(flags.confidence) as PutInput["confidence"], verified: str(flags.verified) });
       out(`saved [${store.scope}] ${e.id}`);
       return 0;
     }

@@ -32,7 +32,10 @@ export function metaLine(e: Entry): string {
   if (e.tags?.length) parts.push(`tags: ${e.tags.join(", ")}`);
   if (e.paths?.length) parts.push(`paths: ${e.paths.join(", ")}`);
   parts.push(`updated: ${e.updated.slice(0, 10)} by ${e.author}`);
-  return parts.join(" | ");
+  let line = parts.join(" | ");
+  const prov = [e.confidence, e.source, e.verified ? `verified ${e.verified.slice(0, 10)}` : undefined].filter(Boolean);
+  if (prov.length) line += ` · ${prov.join(" · ")}`;
+  return line;
 }
 
 export function renderEntry(store: KbStore, e: Entry): string {

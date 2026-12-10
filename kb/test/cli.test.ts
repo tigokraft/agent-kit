@@ -46,7 +46,7 @@ test("put without required flags prints the usage and fails", async () => {
   const sb = sandbox();
   const r = await kb(sb, ["put", "--type", "note"], "body");
   expect(r.code).toBe(1);
-  expect(r.err.trim()).toBe("usage: echo <body> | kb put --type <t> --title <t> [--tags a,b] [--paths x,y] [--id id] [--scope global]");
+  expect(r.err.trim()).toBe("usage: echo <body> | kb put --type <t> --title <t> [--tags a,b] [--paths x,y] [--id id] [--scope global] [--source s] [--confidence c] [--verified YYYY-MM-DD]");
 });
 
 test("search output omits the type (CLI format) and get reports missing ids", async () => {

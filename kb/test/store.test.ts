@@ -239,3 +239,40 @@ describe("repo resolution", () => {
     expect(resolveRepoRoot(join(sb.repo, "does/not/exist"))).toBe(require("node:fs").realpathSync(sb.repo));
   });
 });
+
+describe("provenance", () => {
+  const OLD =
+    '{"id":"a-1","type":"note","title":"T","tags":["x"],"author":"claude","updated":"2026-01-01T00:00:00.000Z","body":"b"}\n';
+
+  test("old lines without provenance round-trip byte-identically", () => {
+    store.put({ type: "note", title: "seed", body: "s" });
+    writeFileSync(store.file, OLD);
+    expect(serialize(store.load()[0]!) + "\n").toBe(OLD);
+    store.put({ type: "note", title: "other", body: "o" });
+    expect(readFileSync(store.file, "utf8").split("\n")[0] + "\n").toBe(OLD);
+  });
+
+  test("new fields round-trip, are kept on omitting update, human edit keeps confidence", () => {
+    store.put({ type: "note", title: "T", body: "b", id: "n", source: "docs-pass", confidence: "inferred", verified: "2026-02-03" });
+    expect(readFileSync(store.file, "utf8")).toContain('"source":"docs-pass","confidence":"inferred","verified":"2026-02-03"}');
+    const e = store.put({ type: "note", title: "T2", body: "b2", id: "n" });
+    expect(e).toMatchObject({ source: "docs-pass", confidence: "inferred", verified: "2026-02-03" });
+    const h = store.put({ type: "note", title: "T3", body: "b3", id: "n", source: "human" });
+    expect(h.confidence).toBe("inferred");
+    const m = store.put({ type: "note", title: "T4", body: "b4", id: "n", source: "docs-pass" });
+    expect(m.confidence).toBeUndefined();
+  });
+
+  test("invalid values are rejected", () => {
+    expect(() => store.put({ type: "note", title: "T", body: "b", source: "bogus" as never })).toThrow(/invalid source/);
+    expect(() => store.put({ type: "note", title: "T", body: "b", confidence: "sure" as never })).toThrow(/invalid confidence/);
+    expect(() => store.put({ type: "note", title: "T", body: "b", verified: "yesterday" })).toThrow(/invalid verified/);
+  });
+
+  test("rendering shows provenance", async () => {
+    const { metaLine } = await import("../src/format.ts");
+    const base = { id: "i", type: "note", title: "t", author: "a", updated: "2026-01-01T00:00:00Z", body: "b" } as const;
+    expect(metaLine(base)).toBe("updated: 2026-01-01 by a");
+    expect(metaLine({ ...base, confidence: "inferred", source: "docs-pass" })).toBe("updated: 2026-01-01 by a · inferred · docs-pass");
+  });
+});

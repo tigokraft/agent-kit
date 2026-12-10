@@ -140,7 +140,7 @@ describe("runFanout", () => {
   });
 
   test("partial coverage keeps items, is re-sent next run", async () => {
-    const files = mkFiles(2);
+    const files = mkFiles(2, 20);
     setMode(agyDir, "partial");
     const r = await runFanout(args(files));
     expect(r.perFile.map((p) => p.status)).toEqual(["partial", "partial"]);
@@ -217,6 +217,8 @@ describe("runFanout", () => {
     expect(sent).toContain('"sourceFile"');
     expect(sent).toContain(`${files[0]} (5 lines)`);
     expect(sent).toContain(`${files[1]} (5 lines)`);
+    expect(sent).toContain("never an estimate");
+    expect(sent).toContain("line count from the file");
   });
 
   test("normalizes absolute, ./, backslash, and trimmed keys and sourceFile", async () => {
@@ -263,10 +265,10 @@ describe("runFanout", () => {
   });
 
   test("coerces string and boolean coverage values", async () => {
-    const files = mkFiles(6);
+    const files = mkFiles(6, 20);
     const payload = {
       coverage: {
-        [files[0]]: "4",
+        [files[0]]: "20",
         [files[1]]: "full",
         [files[2]]: "all",
         [files[3]]: true,
