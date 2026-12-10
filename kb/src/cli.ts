@@ -13,6 +13,8 @@ import {
   renderSection,
   renderStale,
 } from "./format.ts";
+import { runHarvest } from "./code/comments.ts";
+import { renderDocsReport, runDocs } from "./docs.ts";
 import { bootstrap, extract, parseProviders, sync, writeMap } from "./ops.ts";
 import type { Effort } from "./workers/types.ts";
 import { TYPES, openKb, putStore, storesFor, type Entry, type EntryType, type KbStore, type PutInput } from "./store.ts";
@@ -33,6 +35,8 @@ export const HELP = `kb — AI knowledge base
   kb imports <path> [--budget n] [--repo path]                        imports of path
   kb section <heading> [--budget n] [--repo path]                     markdown section matching heading
   kb code-stats [--repo path]                                         refresh code index and print stats
+  kb harvest [--dry-run] [--repo path]                                WHY/NOTE/HACK/FIXME/SAFETY/INVARIANT comments -> entries (no LLM)
+  kb docs [--providers a,b] [--model m] [--force] [--repo path]       docs (README, docs/, plans, ADRs, SKILL.md, CLAUDE.md...) -> entries via fan-out
   kb sync                                                             commit + pull + push ~/.kb/global`;
 
 export const PUT_USAGE =
@@ -147,6 +151,42 @@ export async function run(argv: string[], out: (s: string) => void = console.log
         providers: parseProviders(str(flags.providers)),
       });
       return 0;
+
+    case "harvest": {
+      const kb = openKb(repo);
+      try {
+        if (!kb.repo) {
+          out("Not inside a repo.");
+          return 1;
+        }
+        const dry = flags["dry-run"] === true;
+        const r = runHarvest(kb.repo, { dryRun: dry });
+        if (dry) {
+          for (const e of r.entries) out(`[${e.type}] ${e.id}  ${e.title}\n    ${e.paths[0]}  ${e.body.split("\n").pop()}`);
+          out(`dry run: ${r.entries.length} comments, ${r.written} would be written, ${r.deleted.length} would be deleted`);
+        } else out(`harvest: ${r.entries.length} comments, ${r.written} written, ${r.unchanged} unchanged, ${r.deleted.length} deleted`);
+        return 0;
+      } finally {
+        kb.repo?.close();
+        kb.global.close();
+      }
+    }
+
+    case "docs": {
+      const kb = openKb(repo);
+      try {
+        if (!kb.repo) {
+          out("Not inside a repo.");
+          return 1;
+        }
+        const r = await runDocs(kb.repo, { providers: parseProviders(str(flags.providers)), model: str(flags.model), force: flags.force === true });
+        out(renderDocsReport(r));
+        return r.aborted ? 1 : 0;
+      } finally {
+        kb.repo?.close();
+        kb.global.close();
+      }
+    }
 
     case "put": {
       if (flags.help === true) {
