@@ -56,7 +56,7 @@ if(fs.existsSync(d+"/response.json")){
   for(const [p,n] of files){
     cov[p]=n;
     if(mode==="partial")cov[p]=Math.floor(n/2);
-    if(mode==="unread:"+p)cov[p]=0;
+    if(mode==="unread:"+p){cov[p]=0;continue}
     items.push({sourceFile:p,name:"item-"+p});
   }
   out=JSON.stringify({coverage:cov,items});
@@ -264,7 +264,7 @@ describe("runFanout", () => {
 
   test("coerces string and boolean coverage values", async () => {
     const files = mkFiles(6);
-    setResponse(agyDir, {
+    const payload = {
       coverage: {
         [files[0]]: "4",
         [files[1]]: "full",
@@ -274,18 +274,21 @@ describe("runFanout", () => {
         [files[5]]: "2",
       },
       items: files.map((p) => ({ sourceFile: p, name: `item-${p}` })),
-    });
+    };
+    setResponse(agyDir, payload);
+    setResponse(claudeDir, payload);
     const r = await runFanout(args(files));
     expect(r.perFile).toEqual([
       { path: files[0], status: "ok" },
       { path: files[1], status: "ok" },
       { path: files[2], status: "ok" },
       { path: files[3], status: "ok" },
-      { path: files[4], status: "unread" },
+      { path: files[4], status: "partial" },
       { path: files[5], status: "partial" },
     ]);
-    expect(r.items.map((i) => i.sourceFile)).toEqual([files[0], files[1], files[2], files[3], files[5]]);
+    expect(r.items.map((i) => i.sourceFile)).toEqual(files);
     expect(calls(agyDir)).toBe(1);
+    expect(calls(claudeDir)).toBe(1);
     expect(r.runDir).toBeDefined();
   });
 
