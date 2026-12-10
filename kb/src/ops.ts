@@ -128,14 +128,19 @@ export async function bootstrap(opts: BootstrapOptions = {}): Promise<BootstrapR
   if (!store?.root) throw new Error("not inside a repo (use --repo <path>)");
   const chain = opts.providers?.length ? opts.providers : DEFAULT_PROVIDERS;
   const root = store.root;
+  let removed: string[] = [];
   if (opts.refresh) {
-    removeGoneFileEntries(store);
+    removed = removeGoneFileEntries(store);
     // Always refresh the code index first. TODO: code-only fast path (skip summarizing code files the index covers).
     await codeIndexFor(store);
   }
   const files = listSourceFiles(root);
   const todo = filesToSummarize(store, files, opts.force ? "all" : opts.refresh ? "stale" : "new");
-  const partialRetries = opts.refresh && !opts.force ? todo.filter((p) => store.load().some((e) => e.type === "file" && e.paths?.includes(p) && isPartialSummary(e))).length : 0;
+  const partialRetries = (() => {
+    if (!opts.refresh || opts.force) return 0;
+    const fileEntries = store.load().filter((e) => e.type === "file");
+    return todo.filter((p) => fileEntries.some((e) => e.paths?.includes(p) && isPartialSummary(e))).length;
+  })();
   log(`${store.name}: ${files.length} files, ${todo.length} to summarize${partialRetries ? ` (${partialRetries} partial ${partialRetries === 1 ? "retry" : "retries"})` : ""} with ${chain.join(",")}`);
   const res = await runFanout({
     spec: fileSummarySpec,
@@ -156,11 +161,12 @@ export async function bootstrap(opts: BootstrapOptions = {}): Promise<BootstrapR
   }
   const state = new Map(res.perFile.map((f) => [f.path, f.status]));
   const written = new Set<string>();
+  const todoSet = new Set(todo);
   let summarized = 0;
   let partial = 0;
   for (const it of res.items) {
     const path = it.sourceFile;
-    if (written.has(path) || !todo.includes(path)) continue;
+    if (written.has(path) || state.get(path) === "unread" || !todoSet.has(path)) continue;
     if (typeof it.title !== "string" || typeof it.body !== "string" || !it.title.trim() || !it.body.trim()) continue;
     const isPartial = state.get(path) === "partial";
     const title = it.title.startsWith(path) ? it.title : `${path} \u2014 ${it.title}`;
@@ -185,7 +191,10 @@ export async function bootstrap(opts: BootstrapOptions = {}): Promise<BootstrapR
   }
   const unread = todo.filter((p) => !written.has(p));
   const cached = res.perFile.filter((f) => f.status === "cached").length;
-  const mapTokens = await writeMap({ repo: opts.repo, model: opts.model });
+  const skipMap = !!opts.refresh && !opts.force && summarized + partial === 0 && removed.length === 0 && !!store.get(["map-repo"]).found.length;
+  let mapTokens = 0;
+  if (skipMap) log("map-repo unchanged");
+  else mapTokens = await writeMap({ repo: opts.repo, model: opts.model, providers: chain });
   log(`done: ${summarized} summarized (${cached} cached), ${partial} partial, ${unread.length} unread, ~${tokens + mapTokens} tokens`);
   if (unread.length) log(`unread (no entry written): ${unread.join(", ")}`);
   if (res.runDir) log(`run dir kept: ${res.runDir}`);
@@ -202,7 +211,8 @@ const MAP_SCHEMA = {
   required: ["title", "tags", "body"],
 };
 
-export async function writeMap(opts: { repo?: string; model?: string } = {}): Promise<number> {
+/** Note: the overview is still produced through agy only; --model is applied only when the primary provider is agy. */
+export async function writeMap(opts: { repo?: string; model?: string; providers?: string[] } = {}): Promise<number> {
   const store = openKb(opts.repo).repo;
   if (!store?.root) throw new Error("not inside a repo (use --repo <path>)");
   const present = MANIFESTS.filter((m) => existsSync(join(store.root!, m)));
@@ -227,7 +237,9 @@ export async function writeMap(opts: { repo?: string; model?: string } = {}): Pr
     "### Directory listing",
     layout,
   ].join("\n");
-  const res = await agyJson<{ title: string; tags: string[]; body: string }>(prompt, MAP_SCHEMA, { model: opts.model });
+  const res = await agyJson<{ title: string; tags: string[]; body: string }>(prompt, MAP_SCHEMA, {
+    model: !opts.providers?.length || opts.providers[0] === "agy" ? opts.model : undefined,
+  });
   store.put({ type: "map", id: "map-repo", title: res.data.title, tags: res.data.tags, paths: present, body: res.data.body, author: "agy-bootstrap" });
   log("map-repo written");
   return res.tokens.input + res.tokens.output;
