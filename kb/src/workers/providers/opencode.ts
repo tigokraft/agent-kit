@@ -1,9 +1,14 @@
 // unverified: written without the binary installed
+// unverified: confirm opencode honours OPENCODE_CONFIG_CONTENT before trusting read-only
 import type { Provider, RunRequest, RunResult } from "../types.ts";
 import { classifyStatus, detectBinary, runWithSchemaEmulation } from "./shared.ts";
-import { DEFAULT_TIMEOUT_S, isEnoent, spawnProcess } from "./spawn.ts";
+import { DEFAULT_TIMEOUT_S, isEnoent, spawnProcess, workerEnv } from "./spawn.ts";
 
 export const OPENCODE_DEFAULT_MODEL = "anthropic/claude-sonnet-4-20250514";
+
+const OPENCODE_READONLY_CONFIG = JSON.stringify({
+  permission: { edit: "deny", bash: "deny", webfetch: "deny" },
+});
 
 interface OpencodeEvent {
   type?: unknown;
@@ -26,8 +31,36 @@ function resolveModel(req: RunRequest): string {
   return req.model || process.env.KB_OPENCODE_MODEL || OPENCODE_DEFAULT_MODEL;
 }
 
+function validateModel(model: string): string | null {
+  return model.trimStart().startsWith("-") ? `invalid model "${model}": must not start with "-"` : null;
+}
+
 export function buildOpencodeArgs(req: RunRequest, model: string, promptOverride?: string): string[] {
+  const modelErr = validateModel(model);
+  if (modelErr) throw new Error(modelErr);
+  if (req.mode === "code") {
+    throw new Error("code mode disabled: cannot enforce the command allowlist");
+  }
   return ["run", promptOverride ?? req.prompt, "--format", "json", "--model", model];
+}
+
+function classifyOpencodeError(msg: string) {
+  return classifyStatus(msg, {
+    unavailable: /model\s+unavailable|not available|no longer supported|model_not_found/i,
+  });
+}
+
+function extractOpencodeEventError(ev: OpencodeEvent): string {
+  if (typeof ev.error === "string" && ev.error) return ev.error;
+  if (ev.error && typeof ev.error === "object") {
+    const rec = ev.error as Record<string, unknown>;
+    const data = rec.data && typeof rec.data === "object" ? (rec.data as Record<string, unknown>) : undefined;
+    if (typeof data?.message === "string" && data.message) return data.message;
+    if (typeof rec.message === "string" && rec.message) return rec.message;
+    return JSON.stringify(ev.error);
+  }
+  if (typeof ev.message === "string" && ev.message) return ev.message;
+  return JSON.stringify(ev);
 }
 
 async function runOpencodeOnce(req: RunRequest, model: string, prompt: string): Promise<RunResult> {
@@ -36,6 +69,7 @@ async function runOpencodeOnce(req: RunRequest, model: string, prompt: string): 
   const res = await spawnProcess([bin, ...buildOpencodeArgs(req, model, prompt)], {
     cwd: req.cwd,
     timeoutS,
+    env: workerEnv({ OPENCODE_CONFIG_CONTENT: OPENCODE_READONLY_CONFIG }),
   });
   const tokens = { input: 0, output: 0 };
 
@@ -65,7 +99,8 @@ async function runOpencodeOnce(req: RunRequest, model: string, prompt: string): 
 
   let conversationId: string | undefined;
   const textParts: string[] = [];
-  let lastError = "";
+  let sawErrorEvent = false;
+  const eventErrors: string[] = [];
   let parsedAny = false;
 
   for (const line of res.stdout.split("\n")) {
@@ -90,51 +125,40 @@ async function runOpencodeOnce(req: RunRequest, model: string, prompt: string): 
     if (typeof ev.usage?.input_tokens === "number") tokens.input = ev.usage.input_tokens;
     if (typeof ev.usage?.output_tokens === "number") tokens.output = ev.usage.output_tokens;
 
+    if (ev.type === "error" || ev.type === "turn.failed" || Boolean(ev.error)) {
+      sawErrorEvent = true;
+      eventErrors.push(extractOpencodeEventError(ev));
+      continue;
+    }
+
     if (typeof ev.part?.text === "string") textParts.push(ev.part.text);
     else if (typeof ev.response === "string") textParts.push(ev.response);
     else if (typeof ev.text === "string") textParts.push(ev.text);
     else if (typeof ev.content === "string") textParts.push(ev.content);
-
-    if (ev.type === "error" || ev.error) {
-      if (typeof ev.error === "string") {
-        lastError = ev.error;
-      } else if (ev.error && typeof ev.error === "object") {
-        const rec = ev.error as Record<string, unknown>;
-        const data = rec.data && typeof rec.data === "object" ? (rec.data as Record<string, unknown>) : undefined;
-        if (typeof data?.message === "string") lastError = data.message;
-        else if (typeof rec.message === "string") lastError = rec.message;
-      } else if (typeof ev.message === "string") {
-        lastError = ev.message;
-      }
-    }
   }
 
   const text = textParts.join("");
 
-  if (lastError) {
+  if (sawErrorEvent || res.code !== 0 || !parsedAny || !text) {
+    const eventErrText = eventErrors.join("\n").trim();
+    const stderrText = res.stderr.trim();
+    const stdoutText = res.stdout.trim();
+    const combinedErr = [eventErrText, stderrText, stdoutText].filter(Boolean).join("\n");
+    const primaryErr = eventErrText || stderrText || stdoutText;
+    const errorMsg = eventErrText
+      ? (stderrText && !eventErrText.includes(stderrText) ? `${eventErrText} (${stderrText})` : eventErrText).slice(0, 500)
+      : primaryErr
+        ? `opencode exit ${res.code}: ${primaryErr.slice(0, 500)}`
+        : `opencode produced no text (exit ${res.code})`;
     return {
-      status: classifyStatus(lastError),
+      status: combinedErr ? classifyOpencodeError(combinedErr) : "failed",
       provider: opencodeProvider.name,
       model,
       text: "",
       tokens,
       durationS: res.durationS,
       ...(conversationId ? { conversationId } : {}),
-      error: lastError.slice(0, 500),
-    };
-  }
-
-  if (!parsedAny || (!text && res.code !== 0) || !text) {
-    const errText = (res.stderr || res.stdout).trim();
-    return {
-      status: errText ? classifyStatus(errText) : "failed",
-      provider: opencodeProvider.name,
-      model,
-      text: "",
-      tokens,
-      durationS: res.durationS,
-      ...(conversationId ? { conversationId } : {}),
-      error: errText ? `opencode exit ${res.code}: ${errText.slice(0, 500)}` : `opencode produced no text (exit ${res.code})`,
+      error: errorMsg,
     };
   }
 
@@ -154,7 +178,7 @@ export const opencodeProvider: Provider = {
   capabilities: {
     json: true,
     schema: false,
-    edits: true,
+    edits: false,
     shell: false,
     resume: false,
   },
@@ -166,6 +190,29 @@ export const opencodeProvider: Provider = {
   },
   async run(req: RunRequest): Promise<RunResult> {
     const model = resolveModel(req);
+    const modelErr = validateModel(model);
+    if (modelErr) {
+      return {
+        status: "failed",
+        provider: this.name,
+        model,
+        text: "",
+        tokens: { input: 0, output: 0 },
+        durationS: 0,
+        error: modelErr,
+      };
+    }
+    if (req.mode === "code") {
+      return {
+        status: "unavailable",
+        provider: this.name,
+        model,
+        text: "",
+        tokens: { input: 0, output: 0 },
+        durationS: 0,
+        error: "code mode disabled: cannot enforce the command allowlist",
+      };
+    }
     return runWithSchemaEmulation(req, (prompt) => runOpencodeOnce(req, model, prompt));
   },
 };
