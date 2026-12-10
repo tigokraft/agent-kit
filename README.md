@@ -116,6 +116,48 @@ Covers the store (byte-identical round trip on copies of the real `kb.jsonl` fil
 
 Environment: `KB_HOME` (default `~/.kb`), `KB_GLOBAL_DIR`, `KB_AGY_MODEL` (default `gemini-4-hydrogen-medium`), `AGY_BIN`, `AGY_RUN_MODEL`.
 
+## Workers (work-run)
+
+One CLI (`bin/work-run.ts`) over `agy`, `claude`, `copilot`, `gemini`, `codex`, and `opencode`. Reads the brief from stdin and prints a compact report (`STATUS`, `CONVERSATION`, `WORKTREE`, `CHANGED`, `FALLBACK`, response).
+
+```sh
+work-run --provider claude --worktree feat-x --test "bun test" < brief
+work-run --mode review [--base ref] [--no-diff] < what-to-review
+work-run --mode extract --provider agy < prompt
+```
+
+Flags: `--provider p` (default `agy`), `--model m`, `--effort low|medium|high|xhigh`, `--kind k` (default: mode), `--dir path`, `--continue id`, `--timeout s` (default 900), `--fallback p1,p2`, `--force`.
+
+Info commands:
+
+```sh
+work-run --detect                    # available CLIs, catalog entries, and health
+work-run --suggest KIND [--mode m]   # ranked catalog entries for a task kind
+work-run --runs [n]                  # last n run log entries (default 20)
+work-run --probe [provider]          # live {"ok": true} check; updates run log
+```
+
+Exit codes: `0` ok, `1` failed, `2` usage error, `3` cooling down, blocked, or unavailable. With `--fallback p1,p2`, `quota`, `unavailable`, and `auth` failures automatically try the next provider.
+
+**Catalog and override:** seeded into `$KB_HOME/workers/catalog.json` on first load. A repo can override or add entries in `.kb/workers.json` (matched by `id`; `{"id": "...", "disabled": true}` disables an entry).
+
+**Run log, cool-down, and blocking:** every run and `--probe` appends a record to `$KB_HOME/workers/runs.jsonl`. A `quota` status puts that provider in a 30-minute cool-down; `auth` or `unavailable` as the latest run marks it `blocked`. Cooling/blocked providers are skipped (exit `3`) until the cool-down expires, a successful `--probe [provider]` clears the block, or `--force` overrides it.
+
+### Safety
+
+- **Worktree required for `code` mode:** `--worktree NAME` isolates edits in `<repo>/.worktrees/NAME` on branch `agy/NAME`.
+- **Command allowlist from `--test`:** accepts only known test/check runners (`bun test`, `npm/pnpm/yarn test`, `bun/npm/pnpm run <script>`, `cargo test/check/clippy`, `go test/vet`, `pytest`, `python -m pytest`, `tsc`) plus read-only git (`git status`, `git diff`, `git log`, `git show`). Rejects shell metacharacters, quotes, newlines, env assignments, and `sh`/`bash`/`zsh`/`env`/`node` launchers.
+- **Shared deny list:** `git push/remote/config/reset/clean/checkout/branch/worktree`, `git --output`, `curl`, `wget`, `nc`, `ssh`, `scp`, `rsync`, `ftp`, `gh`, `sudo`, `chmod`, `dd`, package installs, `npx`/`bunx`, and `rm` are denied on shell-capable CLIs.
+- **Scrubbed environment:** workers receive only `PATH`, `HOME`, `USER`, `LANG`, `TERM`, `TMPDIR`, `SHELL`, `GH_HOST`, and provider-prefixed vars (`ANTHROPIC_`, `CLAUDE_`, `COPILOT_`, `GEMINI_`, `OPENAI_`, `OPENCODE_`, `CODEX_`, `AGY_`, `KB_`, `XDG_`), stripping `GH_TOKEN`, `AWS_*`, `SSH_AUTH_SOCK`, and `COPILOT_ALLOW_ALL`.
+- **`code` mode restrictions:** `codex` and `opencode` are barred from `code` mode (`unavailable`) because they cannot enforce the per-command allowlist; `agy` is edits-only (`--mode accept-edits`, no shell); `gemini` uses `--approval-mode auto_edit` (never `--yolo`).
+- **Read-only modes (`review`, `extract`):** `agy` (`--mode plan`), `claude` (`--permission-mode plan` + `--disallowed-tools Edit Write MultiEdit NotebookEdit Bash WebFetch WebSearch`), `copilot` (`--deny-tool shell --deny-tool write --deny-tool url`), `gemini` (`--approval-mode plan`), `codex` (unverified: `--sandbox read-only --ask-for-approval never`), `opencode` (unverified: `OPENCODE_CONFIG_CONTENT` denying `edit`, `bash`, `webfetch`).
+
+### Limits
+
+- `bun test`, `bun run`, and other test runners execute repo code that the worker can write.
+- CLIs may merge user-level configuration.
+- Prefix allow/deny rules cannot constrain every argument.
+
 ## Roadmap
 
 KB v2 (code index, multi-provider workers, steering hook): see [docs/plan-kb-v2.md](docs/plan-kb-v2.md).
