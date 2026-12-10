@@ -1,6 +1,6 @@
 import type { CatalogEntry } from "./catalog.ts";
 import { getProvider } from "./providers/index.ts";
-import { cooldownUntilFromRuns, type RunRecord } from "./runs.ts";
+import { healthOf, type ProviderHealth, type RunRecord } from "./runs.ts";
 import type { Capabilities, Mode } from "./types.ts";
 
 export const SHELL_PREFERENCE_BONUS = 25;
@@ -17,6 +17,17 @@ export interface SuggestOption {
   entry: CatalogEntry;
   score: number;
   reason: string;
+}
+
+export interface ExcludedProvider {
+  provider: string;
+  state: "cooling" | "blocked";
+  reason: string;
+}
+
+export interface SuggestResult {
+  options: SuggestOption[];
+  excluded: ExcludedProvider[];
 }
 
 function isAvailable(available: Record<string, boolean> | Map<string, boolean>, provider: string): boolean {
@@ -36,19 +47,38 @@ function median(values: number[]): number {
   return (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
+function formatExcludedReason(health: ProviderHealth): string {
+  if (health.state === "cooling") {
+    if (health.until && health.reason) return `until ${health.until} (${health.reason})`;
+    if (health.until) return `until ${health.until}`;
+    return health.reason ?? "quota";
+  }
+  return health.reason ?? "blocked";
+}
+
 /**
- * Filter and rank catalog entries for a given task kind and mode.
+ * Filter and rank catalog entries for a given task kind and mode, also reporting excluded cooling/blocked providers.
  */
-export function suggest(kind: string, opts: SuggestOptions): SuggestOption[] {
+export function suggest(kind: string, opts: SuggestOptions): SuggestResult {
   const mode: Mode = opts.mode ?? "code";
   const now = opts.now ?? new Date();
   const preferShell = kind === "test" || kind === "debug";
   const out: SuggestOption[] = [];
+  const excludedMap = new Map<string, ExcludedProvider>();
+  const healthCache = new Map<string, ProviderHealth>();
+
+  const getHealth = (provider: string): ProviderHealth => {
+    let h = healthCache.get(provider);
+    if (!h) {
+      h = healthOf(provider, opts.runs, now);
+      healthCache.set(provider, h);
+    }
+    return h;
+  };
 
   for (const entry of opts.catalog) {
     if (!entry.kinds.includes(kind)) continue;
     if (!isAvailable(opts.available, entry.provider)) continue;
-    if (cooldownUntilFromRuns(opts.runs, entry.provider, now) !== null) continue;
 
     let caps: Capabilities;
     try {
@@ -58,6 +88,18 @@ export function suggest(kind: string, opts: SuggestOptions): SuggestOption[] {
     }
 
     if (mode === "code" && !caps.edits) continue;
+
+    const health = getHealth(entry.provider);
+    if (health.state === "cooling" || health.state === "blocked") {
+      if (!excludedMap.has(entry.provider)) {
+        excludedMap.set(entry.provider, {
+          provider: entry.provider,
+          state: health.state,
+          reason: formatExcludedReason(health),
+        });
+      }
+      continue;
+    }
 
     const matching = opts.runs
       .filter((r) => r.kind === kind && r.provider === entry.provider && r.model === entry.model)
@@ -119,5 +161,5 @@ export function suggest(kind: string, opts: SuggestOptions): SuggestOption[] {
     return a.entry.id.localeCompare(b.entry.id);
   });
 
-  return out;
+  return { options: out, excluded: [...excludedMap.values()] };
 }

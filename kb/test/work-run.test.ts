@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseWorkArgs, run } from "../../bin/work-run-lib.ts";
 import { SEED_CATALOG, catalogPath, loadCatalog } from "../src/workers/catalog.ts";
-import { COOLDOWN_MINUTES, appendRun, cooldownUntil, readRuns, runsPath, type RunRecord } from "../src/workers/runs.ts";
+import { COOLDOWN_MINUTES, appendRun, cooldownUntil, healthOf, readRuns, runsPath, type RunRecord } from "../src/workers/runs.ts";
 import { suggest } from "../src/workers/suggest.ts";
 import { sandbox, write } from "./helpers.ts";
 
@@ -214,6 +214,60 @@ describe("runs and cooldown", () => {
     const exactExpiry = new Date("2026-12-10T12:30:00.000Z");
     expect(cooldownUntil("agy", exactExpiry)).toBeNull();
   });
+
+  test("healthOf reports unknown, cooling, blocked, and ok after a later ok run", () => {
+    const now = new Date("2026-12-10T12:10:00.000Z");
+    expect(healthOf("claude", [], now)).toEqual({ state: "unknown" });
+
+    const authRun = makeRun({
+      ts: "2026-12-10T12:00:00.000Z",
+      provider: "claude",
+      model: "sonnet",
+      status: "auth",
+      note: "Failed to authenticate",
+    });
+    expect(healthOf("claude", [authRun], now)).toEqual({
+      state: "blocked",
+      reason: "Failed to authenticate",
+    });
+
+    const unavailRun = makeRun({
+      ts: "2026-12-10T12:02:00.000Z",
+      provider: "gemini",
+      model: "gemini-2.5-pro",
+      status: "unavailable",
+      note: "IneligibleTierError",
+    });
+    expect(healthOf("gemini", [unavailRun], now)).toEqual({
+      state: "blocked",
+      reason: "IneligibleTierError",
+    });
+
+    const okLater = makeRun({
+      ts: "2026-12-10T12:05:00.000Z",
+      provider: "claude",
+      model: "haiku",
+      kind: "probe",
+      mode: "extract",
+      status: "ok",
+    });
+    expect(healthOf("claude", [okLater, authRun], now)).toEqual({ state: "ok" });
+
+    const quotaRun = makeRun({
+      ts: "2026-12-10T12:00:00.000Z",
+      provider: "agy",
+      status: "quota",
+      note: "rate limited",
+    });
+    expect(healthOf("agy", [quotaRun], now)).toEqual({
+      state: "cooling",
+      until: "2026-12-10T12:30:00.000Z",
+      reason: "rate limited",
+    });
+    expect(healthOf("agy", [quotaRun], new Date("2026-12-10T12:30:00.000Z"))).toEqual({
+      state: "unknown",
+    });
+  });
 });
 
 describe("suggest", () => {
@@ -235,7 +289,7 @@ describe("suggest", () => {
       fixups: 0,
     };
 
-    const opts = suggest("code", {
+    const { options: opts, excluded } = suggest("code", {
       mode: "code",
       catalog: entries,
       runs: [quotaRun],
@@ -245,6 +299,9 @@ describe("suggest", () => {
     expect(opts.some((o) => o.entry.provider === "agy")).toBe(false);
     expect(opts.some((o) => o.entry.provider === "copilot")).toBe(false);
     expect(opts[0].entry.id).toBe("claude:sonnet");
+    expect(excluded).toEqual([
+      { provider: "agy", state: "cooling", reason: "until 2026-12-10T12:30:00.000Z" },
+    ]);
 
     // Non-edit custom provider filtered out in code mode, allowed in review mode
     const readOnlyEntry = {
@@ -264,11 +321,11 @@ describe("suggest", () => {
         runs: [],
         available: { agy: true },
         now,
-      }).length,
+      }).options.length,
     ).toBe(1);
 
     // For test kind, shell-capable claude:sonnet outranks agy when no history
-    const testRanked = suggest("test", {
+    const { options: testRanked } = suggest("test", {
       mode: "code",
       catalog: entries,
       runs: [],
@@ -277,6 +334,55 @@ describe("suggest", () => {
     });
     expect(testRanked[0].entry.id).toBe("claude:sonnet");
     expect(testRanked[0].reason).toContain("shell +25");
+  });
+
+  test("excludes blocked providers with reason until a later ok run", () => {
+    const now = new Date("2026-12-10T12:10:00.000Z");
+    const authRun: RunRecord = {
+      ts: "2026-12-10T12:00:00.000Z",
+      kind: "code",
+      provider: "claude",
+      model: "sonnet",
+      mode: "code",
+      status: "auth",
+      durationS: 1,
+      tokensIn: 0,
+      tokensOut: 0,
+      changedFiles: 0,
+      fixups: 0,
+      note: "Failed to authenticate: OAuth expired",
+    };
+
+    const blockedRes = suggest("code", {
+      mode: "code",
+      catalog: entries,
+      runs: [authRun],
+      available: { agy: true, claude: true },
+      now,
+    });
+    expect(blockedRes.options.some((o) => o.entry.provider === "claude")).toBe(false);
+    expect(blockedRes.excluded).toEqual([
+      { provider: "claude", state: "blocked", reason: "Failed to authenticate: OAuth expired" },
+    ]);
+
+    const okProbe: RunRecord = {
+      ...authRun,
+      ts: "2026-12-10T12:05:00.000Z",
+      kind: "probe",
+      model: "haiku",
+      mode: "extract",
+      status: "ok",
+      note: undefined,
+    };
+    const unblockedRes = suggest("code", {
+      mode: "code",
+      catalog: entries,
+      runs: [okProbe, authRun],
+      available: { agy: true, claude: true },
+      now,
+    });
+    expect(unblockedRes.options.some((o) => o.entry.provider === "claude")).toBe(true);
+    expect(unblockedRes.excluded).toEqual([]);
   });
 
   test("history changes ranking order", () => {
@@ -310,7 +416,7 @@ describe("suggest", () => {
       },
     ];
 
-    const withoutHistory = suggest("code", {
+    const { options: withoutHistory } = suggest("code", {
       mode: "code",
       catalog: entries,
       runs: [],
@@ -319,7 +425,7 @@ describe("suggest", () => {
     });
     expect(withoutHistory[0].entry.id).toBe("agy:gemini-4-hydrogen-medium");
 
-    const withHistory = suggest("code", {
+    const { options: withHistory } = suggest("code", {
       mode: "code",
       catalog: entries,
       runs,
@@ -467,10 +573,161 @@ describe("work-run CLI logic", () => {
     expect(list.stdout).toContain("tokens in 149341 out 35697");
   });
 
+  test("auth run blocks provider in work-run (exit 3), --suggest, and --detect; --force and later ok unblock", async () => {
+    claude.respond({
+      type: "result",
+      is_error: true,
+      result: "Failed to authenticate: OAuth token expired",
+      session_id: "claude-auth-err",
+      usage: { input_tokens: 10, output_tokens: 0 },
+    });
+
+    const first = await inRepo(() => run(["--provider", "claude"], "GOAL: edit", env));
+    expect(first.code).toBe(1);
+    expect(claude.calls().length).toBe(1);
+    expect(readRuns()[0]).toMatchObject({
+      provider: "claude",
+      status: "auth",
+      note: "Failed to authenticate: OAuth token expired",
+    });
+
+    const det = await inRepo(() => run(["--detect"], "", env));
+    expect(det.code).toBe(0);
+    expect(det.stdout).toContain("claude: available (claude 1.0.0)");
+    expect(det.stdout).toContain("health: blocked (Failed to authenticate: OAuth token expired)");
+
+    const sug = await inRepo(() => run(["--suggest", "code"], "", env));
+    expect(sug.code).toBe(0);
+    expect(sug.stdout).not.toContain("claude:sonnet");
+    expect(sug.stdout).toContain("excluded: claude (blocked: Failed to authenticate: OAuth token expired)");
+
+    const refused = await inRepo(() => run(["--provider", "claude"], "GOAL: again", env));
+    expect(refused.code).toBe(3);
+    expect(refused.stdout).toContain("blocked");
+    expect(refused.stdout).toContain("Failed to authenticate: OAuth token expired");
+    expect(claude.calls().length).toBe(1);
+
+    claude.respond(claudeOk());
+    const forced = await inRepo(() => run(["--provider", "claude", "--force"], "GOAL: forced", env));
+    expect(forced.code).toBe(0);
+    expect(claude.calls().length).toBe(2);
+
+    const sugAfter = await inRepo(() => run(["--suggest", "code"], "", env));
+    expect(sugAfter.stdout).toContain("claude:sonnet");
+    expect(sugAfter.stdout).not.toContain("excluded:");
+  });
+
+  test("--fallback skips blocked and cooling providers", async () => {
+    appendRun({
+      ts: new Date().toISOString(),
+      kind: "code",
+      provider: "agy",
+      model: "gemini-4-hydrogen-medium",
+      mode: "code",
+      status: "auth",
+      durationS: 1,
+      tokensIn: 0,
+      tokensOut: 0,
+      changedFiles: 0,
+      fixups: 0,
+      note: "agy login expired",
+    });
+    claude.side(`echo "ok" > fb.txt`);
+
+    const r = await inRepo(() => run(["--provider", "agy", "--fallback", "claude"], "GOAL: fallback", env));
+    expect(r.code).toBe(0);
+    expect(agy.calls().length).toBe(0);
+    expect(claude.calls().length).toBe(1);
+    expect(r.stdout).toContain("FALLBACK: agy (blocked) -> claude (ok)");
+
+    appendRun({
+      ts: new Date().toISOString(),
+      kind: "code",
+      provider: "claude",
+      model: "sonnet",
+      mode: "code",
+      status: "quota",
+      durationS: 1,
+      tokensIn: 0,
+      tokensOut: 0,
+      changedFiles: 0,
+      fixups: 0,
+    });
+
+    const allSkipped = await inRepo(() => run(["--provider", "agy", "--fallback", "claude"], "GOAL: none", env));
+    expect(allSkipped.code).toBe(3);
+    expect(agy.calls().length).toBe(0);
+    expect(claude.calls().length).toBe(1);
+    expect(allSkipped.stdout).toContain("FALLBACK: agy (blocked) -> claude (cooling_down)");
+  });
+
+  test("--probe logs RunRecord with kind probe and unblocks a blocked provider", async () => {
+    const isolatedEnv = {
+      ...env,
+      GEMINI_BIN: "/nonexistent/gemini",
+      COPILOT_BIN: "/nonexistent/copilot",
+      CODEX_BIN: "/nonexistent/codex",
+      OPENCODE_BIN: "/nonexistent/opencode",
+    };
+
+    appendRun({
+      ts: new Date().toISOString(),
+      kind: "code",
+      provider: "claude",
+      model: "sonnet",
+      mode: "code",
+      status: "auth",
+      durationS: 1,
+      tokensIn: 0,
+      tokensOut: 0,
+      changedFiles: 0,
+      fixups: 0,
+      note: "OAuth expired",
+    });
+
+    claude.respond(claudeOk('{"ok": true}'));
+    const one = await inRepo(() => run(["--probe", "claude"], "", isolatedEnv));
+    expect(one.code).toBe(0);
+    expect(one.stdout).toMatch(/^claude · ok · \d+(?:\.\d+)?s$/);
+    const argv = claude.calls()[0];
+    expect(argv).toContain("--effort");
+    expect(argv).toContain("low");
+    expect(argv).toContain("--json-schema");
+    expect(readRuns()[0]).toMatchObject({
+      kind: "probe",
+      provider: "claude",
+      mode: "extract",
+      effort: "low",
+      status: "ok",
+    });
+
+    claude.respond(claudeOk());
+    const afterProbe = await inRepo(() => run(["--provider", "claude"], "GOAL: after probe", isolatedEnv));
+    expect(afterProbe.code).toBe(0);
+
+    agy.respond(agyOk('{"ok": true}'));
+    claude.respond({
+      type: "result",
+      is_error: true,
+      result: "Failed to authenticate",
+      session_id: "s2",
+      usage: { input_tokens: 0, output_tokens: 0 },
+    });
+    const all = await inRepo(() => run(["--probe"], "", isolatedEnv));
+    expect(all.code).toBe(0);
+    expect(all.stdout).toContain("agy · ok ·");
+    expect(all.stdout).toContain("claude · auth ·");
+    expect(all.stdout).toContain("Failed to authenticate");
+  });
+
   test("parseWorkArgs and usage errors return exit 2", async () => {
     expect(parseWorkArgs(["--bogus"])).toHaveProperty("error");
     expect(parseWorkArgs(["--mode", "invalid"])).toHaveProperty("error");
     expect(parseWorkArgs(["--runs", "0"])).toHaveProperty("error");
+    expect(parseWorkArgs(["--probe"])).toMatchObject({ probe: true });
+    expect(parseWorkArgs(["--probe", "claude"])).toMatchObject({ probe: "claude" });
+    expect(parseWorkArgs(["--probe", "bogus"])).toHaveProperty("error");
+    expect(parseWorkArgs(["--probe", "--detect"])).toHaveProperty("error");
     expect((await inRepo(() => run([], "", env))).code).toBe(2);
     expect((await run(["--dir", "/"], "x", env)).code).toBe(2);
   });

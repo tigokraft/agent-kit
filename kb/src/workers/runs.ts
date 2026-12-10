@@ -54,25 +54,83 @@ export function readRuns(limit?: number): RunRecord[] {
   return records.slice(0, Math.max(0, limit));
 }
 
+export type ProviderHealthState = "ok" | "cooling" | "blocked" | "unknown";
+
+export interface ProviderHealth {
+  state: ProviderHealthState;
+  until?: string;
+  reason?: string;
+}
+
+function latestQuotaRun(
+  runs: readonly RunRecord[],
+  provider: string,
+): { run: RunRecord; ms: number } | null {
+  let best: { run: RunRecord; ms: number } | null = null;
+  for (const run of runs) {
+    if (run.provider !== provider || run.status !== "quota") continue;
+    const ms = Date.parse(run.ts);
+    if (!Number.isFinite(ms)) continue;
+    if (!best || ms > best.ms) best = { run, ms };
+  }
+  return best;
+}
+
 /** Compute cool-down expiry for a provider from an in-memory run list, or null when not cooling down. */
 export function cooldownUntilFromRuns(
   runs: readonly RunRecord[],
   provider: string,
   now: Date = new Date(),
 ): Date | null {
-  let latestQuotaMs = -Infinity;
-  for (const run of runs) {
-    if (run.provider !== provider || run.status !== "quota") continue;
-    const ms = Date.parse(run.ts);
-    if (!Number.isFinite(ms)) continue;
-    if (ms > latestQuotaMs) latestQuotaMs = ms;
-  }
-  if (!Number.isFinite(latestQuotaMs)) return null;
-  const expiryMs = latestQuotaMs + COOLDOWN_MINUTES * 60_000;
+  const latest = latestQuotaRun(runs, provider);
+  if (!latest) return null;
+  const expiryMs = latest.ms + COOLDOWN_MINUTES * 60_000;
   return now.getTime() < expiryMs ? new Date(expiryMs) : null;
 }
 
 /** If the provider's latest quota-status run is less than COOLDOWN_MINUTES old, return its expiry; else null. */
 export function cooldownUntil(provider: string, now: Date = new Date()): Date | null {
   return cooldownUntilFromRuns(readRuns(), provider, now);
+}
+
+/** Compute current health state for a provider from recorded runs. */
+export function healthOf(
+  provider: string,
+  runs: readonly RunRecord[] = readRuns(),
+  now: Date = new Date(),
+): ProviderHealth {
+  let latest: RunRecord | null = null;
+  let latestMs = -Infinity;
+  for (const run of runs) {
+    if (run.provider !== provider) continue;
+    const parsed = Date.parse(run.ts);
+    const ms = Number.isFinite(parsed) ? parsed : -Infinity;
+    if (!latest || ms > latestMs) {
+      latest = run;
+      latestMs = ms;
+    }
+  }
+
+  if (latest && (latest.status === "auth" || latest.status === "unavailable")) {
+    return {
+      state: "blocked",
+      ...(latest.note ? { reason: latest.note } : {}),
+    };
+  }
+
+  const quota = latestQuotaRun(runs, provider);
+  if (quota) {
+    const expiryMs = quota.ms + COOLDOWN_MINUTES * 60_000;
+    if (now.getTime() < expiryMs) {
+      return {
+        state: "cooling",
+        until: new Date(expiryMs).toISOString(),
+        ...(quota.run.note ? { reason: quota.run.note } : {}),
+      };
+    }
+  }
+
+  if (!latest) return { state: "unknown" };
+  if (latest.status === "ok") return { state: "ok" };
+  return { state: "unknown" };
 }
