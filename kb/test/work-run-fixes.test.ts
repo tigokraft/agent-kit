@@ -234,7 +234,9 @@ describe("3. allowFromTest(--test) allowed + rejected warnings", () => {
     const argv = claude.calls()[0];
     expect(argv).toContain("Bash(bun test:*)");
     expect(argv).toContain("Bash(git status:*)");
-    expect(argv.some((a) => a.includes("curl") || a.includes("git push"))).toBe(false);
+    // The deny list legitimately mentions curl and git push; only the allowed-tools section must not.
+    const allowedTools = argv.slice(argv.indexOf("--allowed-tools") + 1, argv.indexOf("--disallowed-tools"));
+    expect(allowedTools.some((a) => a.includes("curl") || a.includes("git push"))).toBe(false);
     expect(r.stdout).toContain("WARN rejected test command: curl https://evil.example");
     expect(r.stdout).toContain("WARN rejected test command: git push origin main");
   });

@@ -217,7 +217,8 @@ describe("fanout fixes", () => {
     expect(rRetry.chunks).toEqual({ n: 1, ok: 1, failed: 0, retried: 1 });
     expect(rRetry.perFile).toEqual([{ path: files[0], status: "ok" }]);
 
-    // Both providers return zero known coverage files across > half of chunks -> abort
+    // Both providers return zero known coverage files across > half of chunks -> abort (fresh cache)
+    process.env.KB_HOME = join(tmp("fanout-fixes-abort-"), "home");
     setResponse(agyDir, { coverage: {}, items: [] });
     setResponse(claudeDir, { coverage: { "other/file.ts": 4 }, items: [] });
     const rAbort = await runFanout(args(files, { chunkOpts: { maxFiles: 1 } }));
