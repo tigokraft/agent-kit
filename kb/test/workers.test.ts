@@ -161,45 +161,28 @@ const opencodeReply = (text = "done") =>
   );
 
 describe("allowlist", () => {
-  test("allowFromTest splits compound test lines, drops cd, and adds read-only git", () => {
-    expect(allowFromTest("cd kb && bun test && bun run typecheck")).toEqual([
+  test("allowFromTest splits compound test lines, drops cd, adds read-only git, and rejects unknown runners", () => {
+    const git = ["git status", "git diff", "git log", "git show"];
+    expect(allowFromTest("cd kb && bun test && bun run typecheck").allowed).toEqual([
       "bun test",
       "bun run typecheck",
-      "git status",
-      "git diff",
-      "git log",
-      "git show",
+      ...git,
     ]);
 
-    expect(allowFromTest("cd ..; bun test | head -n 5 || true")).toEqual([
-      "bun test",
-      "head -n 5",
-      "true",
-      "git status",
-      "git diff",
-      "git log",
-      "git show",
-    ]);
+    const piped = allowFromTest("cd ..; bun test | head -n 5 || true");
+    expect(piped.allowed).toEqual(["bun test", ...git]);
+    expect(piped.rejected.map((r) => r.prefix)).toEqual(["head -n 5", "true"]);
 
-    expect(allowFromTest("")).toEqual(["git status", "git diff", "git log", "git show"]);
-    expect(allowFromTest("bun test src/cd.ts && cd kb")).toEqual([
-      "bun test src/cd.ts",
-      "git status",
-      "git diff",
-      "git log",
-      "git show",
-    ]);
-    expect(allowFromTest("bun test && git push origin main")).toEqual([
-      "bun test",
-      "git status",
-      "git diff",
-      "git log",
-      "git show",
-    ]);
+    expect(allowFromTest("")).toEqual({ allowed: git, rejected: [] });
+    expect(allowFromTest("bun test src/cd.ts && cd kb").allowed).toEqual(["bun test src/cd.ts", ...git]);
+
+    const push = allowFromTest("bun test && git push origin main");
+    expect(push.allowed).toEqual(["bun test", ...git]);
+    expect(push.rejected.map((r) => r.prefix)).toEqual(["git push origin main"]);
   });
 
   test("isAllowed matches prefixes and rejects NEVER patterns", () => {
-    const allow = allowFromTest("cd kb && bun test && bun run typecheck");
+    const allow = allowFromTest("cd kb && bun test && bun run typecheck").allowed;
     expect(isAllowed("bun test", allow)).toBe(true);
     expect(isAllowed("  bun test kb/test/workers.test.ts  ", allow)).toBe(true);
     expect(isAllowed("bun run typecheck", allow)).toBe(true);
@@ -453,7 +436,7 @@ describe("providers", () => {
 
     test("builds args for extract, review, code with allowFromTest, effort mapping, schema, and resume", async () => {
       const schema = { type: "object" };
-      const allow = allowFromTest("cd kb && bun test && bun run typecheck");
+      const allow = allowFromTest("cd kb && bun test && bun run typecheck").allowed;
 
       await claudeProvider.run({ prompt: "ex", mode: "extract", cwd: dir, schema });
       await claudeProvider.run({ prompt: "rev", mode: "review", cwd: dir });
@@ -471,6 +454,9 @@ describe("providers", () => {
         "json",
         "--model",
         "haiku",
+        "--strict-mcp-config",
+        "--setting-sources",
+        "project",
         "--json-schema",
         JSON.stringify(schema),
         "--permission-mode",
@@ -481,6 +467,8 @@ describe("providers", () => {
         "MultiEdit",
         "NotebookEdit",
         "Bash",
+        "WebFetch",
+        "WebSearch",
       ]);
 
       expect(calls[1]).toEqual([
@@ -490,6 +478,9 @@ describe("providers", () => {
         "json",
         "--model",
         "sonnet",
+        "--strict-mcp-config",
+        "--setting-sources",
+        "project",
         "--permission-mode",
         "plan",
         "--disallowed-tools",
@@ -498,6 +489,8 @@ describe("providers", () => {
         "MultiEdit",
         "NotebookEdit",
         "Bash",
+        "WebFetch",
+        "WebSearch",
       ]);
 
       expect(calls[2]).toEqual([
@@ -507,6 +500,9 @@ describe("providers", () => {
         "json",
         "--model",
         "haiku",
+        "--strict-mcp-config",
+        "--setting-sources",
+        "project",
         "--effort",
         "low",
         "--resume",
@@ -528,6 +524,12 @@ describe("providers", () => {
         "Bash(git show:*)",
         "--disallowed-tools",
         ...NEVER.map((p) => `Bash(${p}:*)`),
+        "WebFetch",
+        "WebSearch",
+        "Read(~/**)",
+        "Read(/etc/**)",
+        "Edit(.git/**)",
+        "Write(.git/**)",
       ]);
 
       expect(calls[3][calls[3].indexOf("--model") + 1]).toBe("haiku");
@@ -601,7 +603,7 @@ describe("providers", () => {
     });
 
     test("builds args per mode, effort, env model, allowlist, NEVER, and resume", async () => {
-      const allow = allowFromTest("cd kb && bun test");
+      const allow = allowFromTest("cd kb && bun test").allowed;
       await copilotProvider.run({ prompt: "ex", mode: "extract", cwd: dir });
 
       process.env.KB_COPILOT_MODEL = "gpt-5.6-env";
@@ -629,6 +631,8 @@ describe("providers", () => {
         "shell",
         "--deny-tool",
         "write",
+        "--deny-tool",
+        "url",
       ]);
 
       expect(calls[1].slice(0, 13)).toEqual([
@@ -670,6 +674,8 @@ describe("providers", () => {
         "shell",
         "--deny-tool",
         "write",
+        "--deny-tool",
+        "url",
       ]);
     });
 
@@ -825,16 +831,14 @@ describe("providers", () => {
       expect(codexProvider.capabilities).toEqual({
         json: true,
         schema: false,
-        edits: true,
+        edits: false,
         shell: false,
         resume: false,
       });
 
       await codexProvider.run({ prompt: "ex", mode: "extract", cwd: dir });
-      await codexProvider.run({ prompt: "cd", mode: "code", cwd: dir, model: "o3" });
       const calls = codex.calls();
-      expect(calls[0]).toEqual(["exec", "ex", "--json", "--model", "o4-mini", "--sandbox", "read-only"]);
-      expect(calls[1]).toEqual(["exec", "cd", "--json", "--model", "o3", "--sandbox", "workspace-write"]);
+      expect(calls[0]).toEqual(["exec", "ex", "--json", "--model", "o4-mini", "--sandbox", "read-only", "--ask-for-approval", "never"]);
 
       codex.respond(jsonl({ type: "error", message: "Model is not available" }));
       expect((await codexProvider.run({ prompt: "p", mode: "review", cwd: dir })).status).toBe("unavailable");
@@ -866,7 +870,7 @@ describe("providers", () => {
       expect(opencodeProvider.capabilities).toEqual({
         json: true,
         schema: false,
-        edits: true,
+        edits: false,
         shell: false,
         resume: false,
       });

@@ -293,8 +293,8 @@ describe("spawn (core)", () => {
     expect(env.COPILOT_ALLOW_ALL).toBeUndefined();
     expect(env.UNRELATED_SECRET).toBeUndefined();
 
-    expect(env.PATH).toBe(process.env.PATH);
-    expect(env.HOME).toBe(process.env.HOME);
+    expect(env.PATH).toBe(process.env.PATH as string);
+    expect(env.HOME).toBe(process.env.HOME as string);
     expect(env.ANTHROPIC_API_KEY).toBe("sk-ant-123");
     expect(env.CLAUDE_TEST_FLAG).toBeUndefined();
     expect(env.COPILOT_MODEL).toBe("gpt-5.6");
