@@ -4,12 +4,8 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { join } from "node:path";
 import { harvestComments, harvestText } from "../src/code/comments.ts";
 import { findDocFiles, runDocs } from "../src/docs.ts";
-import { KbStore, serialize } from "../src/store.ts";
+import { KbStore } from "../src/store.ts";
 import { sandbox, tmp, write } from "./helpers.ts";
-
-// TODO(p3-merge): remove once store.ts carries source/confidence (slice 1).
-const SUPPORTED = serialize({ id: "a", type: "note", title: "t", author: "x", updated: "d", body: "b", source: "comment" } as never).includes('"source"');
-const itS = SUPPORTED ? test : test.skip;
 
 describe("harvestText", () => {
   test("TS line, block and continuation comments", () => {
@@ -69,7 +65,7 @@ describe("kb harvest", () => {
     expect(harvestComments(repo).map((h) => h.path)).toEqual(["src/a.ts"]);
   });
 
-  itS("idempotent, updates in place, deletes vanished comments", async () => {
+  test("idempotent, updates in place, deletes vanished comments", async () => {
     const { repo, store } = repoWith({ "src/a.ts": "// WHY: because. more\n// HACK: temp\nconst x = 1;\n" });
     const { runHarvest } = await import("../src/code/comments.ts");
     const r1 = runHarvest(store);
@@ -163,7 +159,7 @@ describe("kb docs", () => {
     expect(findDocFiles(ctx.repo)).toEqual(["README.md", "docs/design.md", "pkg/SKILL.md", "plans/p.md"]);
   });
 
-  itS("writes entries with provenance, drops bad paths, caches, replaces, protects human entries", async () => {
+  test("writes entries with provenance, drops bad paths, caches, replaces, protects human entries", async () => {
     setItems({
       "README.md": [item("Layout", ["src/a.ts", "src/nope.ts"]), item("Rule", ["src"], { type: "convention", confidence: "inferred" })],
       "docs/design.md": [item("Why bun", [], { type: "decision" })],
@@ -200,7 +196,7 @@ describe("kb docs", () => {
     expect(after).toHaveLength(2);
   });
 
-  itS("abort writes nothing and reports the run dir", async () => {
+  test("abort writes nothing and reports the run dir", async () => {
     setItems({});
     writeFileSync(join(agyDir, "mode.txt"), "fail");
     const r = await runDocs(ctx.store);

@@ -186,8 +186,7 @@ const same = (a: Entry, e: HarvestEntry) =>
 export function runHarvest(store: KbStore, opts: { dryRun?: boolean; files?: string[] } = {}): HarvestResult {
   if (!store.root) throw new Error("harvest needs a repo");
   const entries = harvestEntries(harvestComments(store.root, opts.files));
-  // TODO(p3-merge): Entry.source comes from slice 1.
-  const existing = store.load().filter((e) => (e as { source?: string }).source === "comment" && e.tags?.includes("harvested"));
+  const existing = store.load().filter((e) => e.source === "comment" && e.tags?.includes("harvested"));
   const have = new Map(existing.map((e) => [e.id, e]));
   const keep = new Set(entries.map((e) => e.id));
   const deleted = existing.filter((e) => !keep.has(e.id)).map((e) => e.id);

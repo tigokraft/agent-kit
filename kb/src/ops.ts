@@ -163,7 +163,6 @@ export async function bootstrap(opts: BootstrapOptions = {}): Promise<BootstrapR
       .filter(Boolean)
       .map((b) => `- ${b.replace(/^[-*]\s+/, "")}`)
       .join("\n");
-    // TODO(p3-merge): PutInput gains source/confidence in slice 1; cast until then.
     store.put({
       type: "file",
       title,
@@ -172,7 +171,7 @@ export async function bootstrap(opts: BootstrapOptions = {}): Promise<BootstrapR
       author: "agy-bootstrap",
       source: "agy-summary",
       confidence: isPartial ? "ambiguous" : "inferred",
-    } as Parameters<KbStore["put"]>[0]);
+    });
     written.add(path);
     if (isPartial) partial++;
     else summarized++;
@@ -393,7 +392,6 @@ export async function extract(transcript: string, opts: ExtractOptions = {}): Pr
   for (const e of data.entries) {
     if (!TYPES.includes(e.type)) continue;
     const store = e.scope === "global" || !kb.repo ? kb.global : kb.repo;
-    // TODO(p3-merge): PutInput gains source/confidence in slice 1; cast until then.
     const saved = store.put({
       type: e.type,
       title: e.title,
@@ -403,7 +401,7 @@ export async function extract(transcript: string, opts: ExtractOptions = {}): Pr
       author: `${res.provider}-extract`,
       source: "extract",
       confidence: "inferred",
-    } as Parameters<KbStore["put"]>[0]);
+    });
     if (store.scope === "global") savedGlobal++;
     log(`saved [${store.scope}] ${saved.id}`);
   }

@@ -114,7 +114,6 @@ export async function runDocs(store: KbStore, opts: DocsOptions = {}): Promise<D
       } else report.droppedPaths.push(`${doc}: ${q}`);
     }
     const partial = st === "partial";
-    // TODO(p3-merge): PutInput gains source/confidence in slice 1.
     store.put({
       id,
       type: it.type,
@@ -125,7 +124,7 @@ export async function runDocs(store: KbStore, opts: DocsOptions = {}): Promise<D
       author: "docs-pass",
       source: "docs-pass",
       confidence: partial ? "ambiguous" : it.confidence === "inferred" ? "inferred" : "extracted",
-    } as Parameters<KbStore["put"]>[0]);
+    });
     report.written.push(id);
   }
 
