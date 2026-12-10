@@ -36,12 +36,22 @@ function isAvailable(available: Record<string, boolean> | Map<string, boolean>, 
 }
 
 function round1(n: number): number {
+  if (!Number.isFinite(n)) return 0;
   return Math.round(n * 10) / 10;
 }
 
+function nonNegFinite(v: unknown): number {
+  return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0;
+}
+
+function finiteOrZero(v: unknown): number {
+  return typeof v === "number" && Number.isFinite(v) ? v : 0;
+}
+
 function median(values: number[]): number {
-  if (values.length === 0) return 0;
-  const sorted = [...values].sort((a, b) => a - b);
+  const finite = values.filter((v) => Number.isFinite(v));
+  if (finite.length === 0) return 0;
+  const sorted = [...finite].sort((a, b) => a - b);
   const mid = Math.floor(sorted.length / 2);
   if (sorted.length % 2 === 1) return sorted[mid];
   return (sorted[mid - 1] + sorted[mid]) / 2;
@@ -113,7 +123,7 @@ export function suggest(kind: string, opts: SuggestOptions): SuggestResult {
       .slice(0, 20)
       .map((x) => x.r);
 
-    const priorityScore = entry.priority * 10;
+    const priorityScore = finiteOrZero(entry.priority) * 10;
     const costBonus = entry.cost === "cheap" ? 10 : entry.cost === "medium" ? 0 : -10;
     const shellBonus = preferShell && caps.shell ? SHELL_PREFERENCE_BONUS : 0;
 
@@ -134,9 +144,9 @@ export function suggest(kind: string, opts: SuggestOptions): SuggestResult {
     } else {
       const okCount = matching.filter((r) => r.status === "ok").length;
       rateScore = round1((okCount / matching.length) * 30);
-      const medDur = median(matching.map((r) => Math.max(0, r.durationS)));
+      const medDur = median(matching.map((r) => nonNegFinite(r.durationS)));
       durationPenalty = round1(medDur / 60);
-      const avgFixups = matching.reduce((sum, r) => sum + Math.max(0, r.fixups), 0) / matching.length;
+      const avgFixups = matching.reduce((sum, r) => sum + nonNegFinite(r.fixups), 0) / matching.length;
       fixupPenalty = round1(avgFixups * 5);
       rateReason = `rate +${rateScore} (${okCount}/${matching.length})`;
       durReason = `dur -${durationPenalty} (${round1(medDur)}s)`;
@@ -157,7 +167,9 @@ export function suggest(kind: string, opts: SuggestOptions): SuggestResult {
 
   out.sort((a, b) => {
     if (b.score !== a.score) return b.score - a.score;
-    if (b.entry.priority !== a.entry.priority) return b.entry.priority - a.entry.priority;
+    const bp = finiteOrZero(b.entry.priority);
+    const ap = finiteOrZero(a.entry.priority);
+    if (bp !== ap) return bp - ap;
     return a.entry.id.localeCompare(b.entry.id);
   });
 

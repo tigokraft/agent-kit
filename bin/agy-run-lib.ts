@@ -147,8 +147,13 @@ export function changedReport(cwd: string, files: string[], after: Map<string, F
   return lines.join("\n");
 }
 
+const WORKTREE_NAME_RE = /^[a-z0-9][a-z0-9._-]{0,62}$/;
+
 /** Create (or reuse) <root>/.worktrees/<name> on branch agy/<name>. Returns the directory or an error. */
 export function ensureWorktree(root: string, name: string): { cwd: string } | { error: string } {
+  if (!WORKTREE_NAME_RE.test(name) || name.includes("..")) {
+    return { error: `invalid worktree name "${name}"` };
+  }
   const cwd = join(root, ".worktrees", name);
   if (existsSync(cwd)) return { cwd };
   const exclude = join(git(root, "rev-parse", "--git-common-dir").stdout.trim(), "info", "exclude");

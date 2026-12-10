@@ -28,11 +28,31 @@ interface GeminiOutput {
   };
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function combineText(...parts: string[]): string {
+  return parts.map((p) => p.trim()).filter(Boolean).join("\n");
+}
+
+function extractErrorText(err: unknown): { hasError: boolean; message: string } {
+  if (err === undefined || err === null || err === false) return { hasError: false, message: "" };
+  if (typeof err === "string") return { hasError: true, message: err };
+  if (isPlainObject(err)) {
+    if (typeof err.message === "string" && err.message) return { hasError: true, message: err.message };
+    if (typeof err.error === "string" && err.error) return { hasError: true, message: err.error };
+    return { hasError: true, message: JSON.stringify(err) };
+  }
+  return { hasError: true, message: String(err) };
+}
+
 function resolveModel(req: RunRequest): string {
   return req.model || process.env.KB_GEMINI_MODEL || GEMINI_DEFAULT_MODEL;
 }
 
 export function buildGeminiArgs(req: RunRequest, model: string, promptOverride?: string): string[] {
+  // Never pass --yolo/-y; shell is denied by approval mode auto_edit in code mode (and plan in read-only modes).
   const approvalMode = req.mode === "code" ? "auto_edit" : "plan";
   const args = [
     "-p",
@@ -51,20 +71,19 @@ export function buildGeminiArgs(req: RunRequest, model: string, promptOverride?:
 
 function classifyGeminiError(msg: string) {
   return classifyStatus(msg, {
-    unavailable: /IneligibleTierError|no longer supported/i,
-    auth: /auth|login|sign in|oauth|credential|unauthorized/i,
-    quota: /quota|rate limit|429|resource_exhausted/i,
+    unavailable: /IneligibleTierError|not available|no longer supported|model_not_found/i,
   });
 }
 
 function extractGeminiTokens(parsed: GeminiOutput): { input: number; output: number } {
   let input = 0;
   let output = 0;
-  const models = parsed.stats?.models;
-  if (models && typeof models === "object") {
+  const stats = isPlainObject(parsed.stats) ? parsed.stats : undefined;
+  const models = stats && isPlainObject(stats.models) ? stats.models : undefined;
+  if (models) {
     for (const entry of Object.values(models)) {
-      const t = entry?.tokens;
-      if (!t || typeof t !== "object") continue;
+      if (!isPlainObject(entry) || !isPlainObject(entry.tokens)) continue;
+      const t = entry.tokens;
       if (typeof t.input === "number") input += t.input;
       else if (typeof t.prompt === "number") input += t.prompt;
       if (typeof t.output === "number") output += t.output;
@@ -72,8 +91,8 @@ function extractGeminiTokens(parsed: GeminiOutput): { input: number; output: num
     }
     return { input, output };
   }
-  const top = parsed.stats?.tokens;
-  if (top && typeof top === "object") {
+  const top = stats && isPlainObject(stats.tokens) ? stats.tokens : undefined;
+  if (top) {
     if (typeof top.input === "number") input = top.input;
     else if (typeof top.prompt === "number") input = top.prompt;
     if (typeof top.output === "number") output = top.output;
@@ -86,7 +105,7 @@ function parseGeminiJson(stdout: string): GeminiOutput | null {
   const tryParse = (s: string): GeminiOutput | null => {
     try {
       const raw: unknown = JSON.parse(s);
-      if (raw && typeof raw === "object" && !Array.isArray(raw)) return raw as GeminiOutput;
+      if (isPlainObject(raw)) return raw as GeminiOutput;
     } catch {}
     return null;
   };
@@ -131,7 +150,7 @@ async function runGeminiOnce(req: RunRequest, model: string, prompt: string): Pr
     };
   }
 
-  const combinedErr = `${res.stderr}\n${res.stdout}`.trim();
+  const combinedErr = combineText(res.stderr, res.stdout);
   const parsed = parseGeminiJson(res.stdout);
 
   if (!parsed) {
@@ -149,26 +168,20 @@ async function runGeminiOnce(req: RunRequest, model: string, prompt: string): Pr
   const tokens = extractGeminiTokens(parsed);
   const conversationId = typeof parsed.session_id === "string" ? parsed.session_id : undefined;
   const text = typeof parsed.response === "string" ? parsed.response : "";
+  const errInfo = extractErrorText(parsed.error);
 
-  let parsedErrMsg = "";
-  if (typeof parsed.error === "string") {
-    parsedErrMsg = parsed.error;
-  } else if (parsed.error && typeof parsed.error === "object") {
-    const rec = parsed.error as Record<string, unknown>;
-    if (typeof rec.message === "string") parsedErrMsg = rec.message;
-  }
-
-  if (parsedErrMsg || (res.code !== 0 && !text)) {
-    const msg = parsedErrMsg || combinedErr;
+  if (errInfo.hasError || res.code !== 0) {
+    const classifyMsg = combineText(errInfo.message, res.stderr, res.stdout);
+    const errMsg = combineText(errInfo.message, res.stderr) || combinedErr;
     return {
-      status: classifyGeminiError(msg),
+      status: classifyGeminiError(classifyMsg),
       provider: geminiProvider.name,
       model,
       text: "",
       tokens,
       durationS: res.durationS,
       ...(conversationId ? { conversationId } : {}),
-      error: msg.slice(0, 500) || `gemini exit ${res.code}`,
+      error: errMsg.slice(0, 500) || `gemini exit ${res.code}`,
     };
   }
 
@@ -200,6 +213,18 @@ export const geminiProvider: Provider = {
   },
   async run(req: RunRequest): Promise<RunResult> {
     const model = resolveModel(req);
+    if (model.trimStart().startsWith("-")) {
+      return {
+        status: "failed",
+        provider: this.name,
+        model,
+        text: "",
+        tokens: { input: 0, output: 0 },
+        durationS: 0,
+        error: "invalid model",
+      };
+    }
+
     return runWithSchemaEmulation(req, (prompt) => runGeminiOnce(req, model, prompt));
   },
 };

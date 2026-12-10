@@ -193,8 +193,6 @@ function coverageContract(files: ChunkFile[]): string {
 }
 
 function makePathResolver(chunk: FanoutFile[], root: string): (raw: string) => string | null {
-  const chunkSet = new Set(chunk.map((f) => f.path));
-  const chunkPaths = chunk.map((f) => f.path);
   const normRoot = root.replace(/\\/g, "/").replace(/\/+$/, "");
   const roots = normRoot ? [normRoot] : [];
   try {
@@ -202,7 +200,7 @@ function makePathResolver(chunk: FanoutFile[], root: string): (raw: string) => s
     if (rr && rr !== normRoot) roots.push(rr);
   } catch {}
 
-  return (raw: string): string | null => {
+  const normalize = (raw: string): string => {
     let s = raw.trim().replace(/\\/g, "/");
     while (s.startsWith("./")) s = s.slice(2);
     for (const r of roots) {
@@ -213,21 +211,35 @@ function makePathResolver(chunk: FanoutFile[], root: string): (raw: string) => s
       }
     }
     while (s.startsWith("./")) s = s.slice(2);
+    return s;
+  };
+
+  const normToChunk = new Map<string, string>();
+  const chunkEntries: Array<{ norm: string; raw: string }> = [];
+  for (const f of chunk) {
+    const norm = normalize(f.path);
+    if (norm && !normToChunk.has(norm)) normToChunk.set(norm, f.path);
+    chunkEntries.push({ norm, raw: f.path });
+  }
+
+  return (raw: string): string | null => {
+    const s = normalize(raw);
     if (!s) return null;
-    if (chunkSet.has(s)) return s;
+    const exact = normToChunk.get(s);
+    if (exact) return exact;
 
     const base = posix.basename(s);
     if (base) {
-      const byBase = chunkPaths.filter((p) => posix.basename(p) === base);
-      if (byBase.length === 1) return byBase[0];
+      const byBase = chunkEntries.filter((e) => posix.basename(e.norm) === base);
+      if (byBase.length === 1) return byBase[0].raw;
     }
 
     const rel = s.replace(/^\/+/, "");
     if (rel) {
-      const bySuffix = chunkPaths.filter((p) => p === rel || p.endsWith(`/${rel}`));
-      if (bySuffix.length === 1) return bySuffix[0];
-      const byRevSuffix = chunkPaths.filter((p) => rel.endsWith(`/${p}`));
-      if (byRevSuffix.length === 1) return byRevSuffix[0];
+      const bySuffix = chunkEntries.filter((e) => e.norm === rel || e.norm.endsWith(`/${rel}`));
+      if (bySuffix.length === 1) return bySuffix[0].raw;
+      const byRevSuffix = chunkEntries.filter((e) => rel.endsWith(`/${e.norm}`));
+      if (byRevSuffix.length === 1) return byRevSuffix[0].raw;
     }
     return null;
   };
@@ -278,6 +290,8 @@ function validate(data: unknown, chunk: FanoutFile[], root: string): Validated |
     coverage.set(path, prev === undefined ? n : Math.max(prev, n));
   }
 
+  if (chunk.length > 0 && coverage.size === 0) return null;
+
   const items: FanoutItem[] = [];
   const filesWithItems = new Set<string>();
   for (const rawItem of d.items) {
@@ -295,7 +309,11 @@ function validate(data: unknown, chunk: FanoutFile[], root: string): Validated |
   }
 
   const missingCoverageFiles = chunk
-    .filter((f) => !coverage.has(f.path) && filesWithItems.has(f.path))
+    .filter((f) => {
+      if (!filesWithItems.has(f.path)) return false;
+      const n = coverage.get(f.path);
+      return n === undefined || !Number.isFinite(n) || n <= 0;
+    })
     .map((f) => f.path);
 
   return { coverage, items, missingCoverageFiles };
@@ -308,7 +326,10 @@ export async function runFanout(opts: FanoutOpts): Promise<FanoutResult> {
   const cacheDir = opts.cacheDir ?? join(kbHome(), "cache", "fanout", spec.id);
   const runId = `${Date.now()}-${randomBytes(3).toString("hex")}`;
   const runDir = join(kbHome(), "tmp", "fanout", runId);
-  const concurrency = opts.concurrency ?? 3;
+  const concurrency =
+    typeof opts.concurrency === "number" && Number.isFinite(opts.concurrency)
+      ? Math.max(1, Math.floor(opts.concurrency))
+      : 3;
 
   const status = new Map<string, FileStatus>();
   const itemsByFile = new Map<string, FanoutItem[]>();
@@ -459,17 +480,13 @@ export async function runFanout(opts: FanoutOpts): Promise<FanoutResult> {
     for (const f of chunk) {
       const items = v.items.filter((it) => it.sourceFile === f.path);
       const n = v.coverage.get(f.path);
-      if (n === undefined) {
+      if (n === undefined || !Number.isFinite(n) || n <= 0) {
         if (items.length > 0) {
           status.set(f.path, "partial");
           itemsByFile.set(f.path, items);
         } else {
           status.set(f.path, "unread");
         }
-        continue;
-      }
-      if (!Number.isFinite(n) || n <= 0) {
-        status.set(f.path, "unread");
         continue;
       }
       itemsByFile.set(f.path, items);
