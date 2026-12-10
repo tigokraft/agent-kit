@@ -13,14 +13,16 @@ import {
   renderSection,
   renderStale,
 } from "./format.ts";
-import { bootstrap, extract, sync, writeMap } from "./ops.ts";
+import { bootstrap, extract, parseProviders, sync, writeMap } from "./ops.ts";
+import type { Effort } from "./workers/types.ts";
 import { TYPES, openKb, putStore, storesFor, type Entry, type EntryType, type KbStore, type PutInput } from "./store.ts";
 
 export const HELP = `kb — AI knowledge base
-  kb bootstrap [--force] [--model m] [--concurrency n] [--repo path]   summarize repo files via agy into .kb/
-  kb refresh                                                          same, only new/stale files
+  kb bootstrap [--force] [--providers a,b] [--model m] [--effort e] [--concurrency n] [--repo path]
+                                                                      summarize repo files (fan-out, default provider agy) into .kb/
+  kb refresh                                                          same, only new/stale files (refreshes the code index first)
   kb map                                                              rebuild the repo overview entry
-  kb extract <transcript.jsonl> [--force]                             pull lessons/decisions from a Claude session via agy
+  kb extract <transcript.jsonl> [--force] [--providers a,b]           pull lessons/decisions from a Claude session
   echo <body> | kb put --type t --title t [--tags a,b] [--paths x,y] [--scope global]
   kb search <query> | kb get <id...> | kb stale | kb reindex
   kb outline <path> [--budget n] [--repo path]                        file defs + KB note (file:line)
@@ -37,7 +39,7 @@ export const PUT_USAGE =
   "usage: echo <body> | kb put --type <t> --title <t> [--tags a,b] [--paths x,y] [--id id] [--scope global] [--source s] [--confidence c] [--verified YYYY-MM-DD]";
 
 const VALUE_FLAGS = new Set([
-  "model", "concurrency", "repo", "type", "title", "tags", "paths", "id", "scope", "author", "source", "confidence", "verified", "limit", "path", "depth", "budget",
+  "model", "effort", "providers", "concurrency", "repo", "type", "title", "tags", "paths", "id", "scope", "author", "source", "confidence", "verified", "limit", "path", "depth", "budget",
 ]);
 
 export interface Parsed {
@@ -114,13 +116,19 @@ export async function run(argv: string[], out: (s: string) => void = console.log
 
     case "bootstrap":
     case "refresh":
-      await bootstrap({
+      const r = await bootstrap({
         repo,
         force: flags.force === true,
         model: str(flags.model),
+        effort: str(flags.effort) as Effort | undefined,
+        providers: parseProviders(str(flags.providers)),
         concurrency: flags.concurrency ? Number(flags.concurrency) : undefined,
         refresh: cmd === "refresh",
       });
+      if (r.aborted) {
+        console.error(`kb ${cmd} aborted: ${r.aborted}${r.runDir ? `\nrun dir: ${r.runDir}` : ""}`);
+        return 1;
+      }
       return 0;
 
     case "map":
@@ -132,7 +140,12 @@ export async function run(argv: string[], out: (s: string) => void = console.log
         console.error("usage: kb extract <transcript.jsonl>");
         return 1;
       }
-      await extract(pos[0], { force: flags.force === true, model: str(flags.model) });
+      await extract(pos[0], {
+        force: flags.force === true,
+        model: str(flags.model),
+        effort: str(flags.effort) as Effort | undefined,
+        providers: parseProviders(str(flags.providers)),
+      });
       return 0;
 
     case "put": {
