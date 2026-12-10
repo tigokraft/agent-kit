@@ -141,13 +141,18 @@ export interface FanoutOpts {
   reconcile?: (items: FanoutItem[]) => FanoutItem[];
 }
 
-/** A file counts as fully read when reported lines >= this share of its real line count... */
+/** A non-empty file counts as fully read when the reported line count is > 0 and >= this share of its real line count... */
 export const COVERAGE_TOLERANCE_RATIO = 0.95;
-/** ...or are within this many lines of it, whichever is more lenient (models miscount a few lines). */
+/** ...or, for files of at least COVERAGE_TOLERANCE_MIN_LINES lines, within this many lines of it (models miscount a few lines). */
 export const COVERAGE_TOLERANCE_LINES = 5;
+/** Minimum file size for the absolute line tolerance (small files must meet the ratio). */
+export const COVERAGE_TOLERANCE_MIN_LINES = 40;
 
 export function isFullyRead(reported: number, lines: number): boolean {
-  return reported >= Math.min(lines * COVERAGE_TOLERANCE_RATIO, lines - COVERAGE_TOLERANCE_LINES);
+  if (lines <= 0) return true;
+  if (!(reported > 0)) return false;
+  if (reported >= Math.ceil(lines * COVERAGE_TOLERANCE_RATIO)) return true;
+  return lines >= COVERAGE_TOLERANCE_MIN_LINES && reported >= lines - COVERAGE_TOLERANCE_LINES;
 }
 
 export type FileStatus = "ok" | "partial" | "unread" | "cached";
@@ -337,9 +342,9 @@ function validate(data: unknown, chunk: FanoutFile[], root: string): Validated |
 }
 
 /** Validate structured data; if it fails or covers no chunk file, fall back to JSON objects found in the text. */
-function validateWithFallback(res: RunResult, chunk: FanoutFile[], root: string): Validated | null {
+export function validateWithFallback(res: RunResult, chunk: FanoutFile[], root: string): Validated | null {
   const first = validate(res.data, chunk, root);
-  if (first) return first;
+  if (first && first.coverage.size > 0) return first;
   let best: Validated | null = null;
   for (const span of findBalancedBraceSpans(res.text ?? "")) {
     let obj: unknown;
@@ -351,7 +356,7 @@ function validateWithFallback(res: RunResult, chunk: FanoutFile[], root: string)
     const v = validate(obj, chunk, root);
     if (v && (!best || v.coverage.size > best.coverage.size)) best = v;
   }
-  return best;
+  return best ?? first;
 }
 
 export async function runFanout(opts: FanoutOpts): Promise<FanoutResult> {
