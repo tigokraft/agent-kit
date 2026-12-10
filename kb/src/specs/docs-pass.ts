@@ -1,4 +1,4 @@
-// Fan-out spec "docs-pass@2": turn doc files (README, docs/, plans, ADRs, SKILL.md, CLAUDE.md ...) into
+// Fan-out spec "docs-pass@3": turn doc files (README, docs/, plans, ADRs, SKILL.md, CLAUDE.md ...) into
 // arch/decision/convention/gotcha items linked to the code paths they describe.
 import { spawnSync } from "node:child_process";
 import { posix } from "node:path";
@@ -17,7 +17,7 @@ export interface DocsItem {
   status?: "current" | "planned";
 }
 
-export const DOCS_SPEC_VERSION = "2";
+export const DOCS_SPEC_VERSION = "3";
 
 /** Directories (depth <= 2) of the repo from git ls-files, capped; lets the model name real paths. */
 export function repoDirs(root: string, cap = 80): string[] {
@@ -75,6 +75,7 @@ export function docsPassSpec(dirs: string[] = [], repoFileList: string[] = []): 
         '    "paths": [repo-relative code paths the statement is about],',
         '    "confidence": "extracted" | "inferred", "status": "current" | "planned" }',
         'status "planned" = the doc (plan, roadmap, proposal, TODO) describes it as future work or not built yet; "current" = it describes how things work now.',
+        'An item is "planned" ONLY if the docs describe it as future work AND the "Repo files" list below contains no files that implement it; if implementing files are listed, mark it "current" (and list them in paths) even when the doc still calls it planned.',
         'Mark as "planned" anything a plan/roadmap/proposal describes as future or not built; for planned items the title MUST start with "Planned: " and confidence MUST be "inferred".',
         "Types: arch = how the system is structured / how parts interact; decision = a choice and its reason (and rejected options);",
         "convention = a rule to follow when working here; gotcha = a trap, limit or non-obvious behaviour.",

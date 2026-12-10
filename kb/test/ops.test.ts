@@ -196,7 +196,7 @@ describe("bootstrap / refresh", () => {
   });
 
   test("a partially read file gets an ambiguous entry and is not cached", async () => {
-    write(join(sb.repo, "a.ts"), "a\nb\nc\nd\n");
+    write(join(sb.repo, "a.ts"), "a\n".repeat(20));
     commit(sb.repo);
     fake.mode("partial");
     const res = await bootstrap({ repo: sb.repo });

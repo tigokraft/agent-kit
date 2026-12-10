@@ -141,6 +141,15 @@ export interface FanoutOpts {
   reconcile?: (items: FanoutItem[]) => FanoutItem[];
 }
 
+/** A file counts as fully read when reported lines >= this share of its real line count... */
+export const COVERAGE_TOLERANCE_RATIO = 0.95;
+/** ...or are within this many lines of it, whichever is more lenient (models miscount a few lines). */
+export const COVERAGE_TOLERANCE_LINES = 5;
+
+export function isFullyRead(reported: number, lines: number): boolean {
+  return reported >= Math.min(lines * COVERAGE_TOLERANCE_RATIO, lines - COVERAGE_TOLERANCE_LINES);
+}
+
 export type FileStatus = "ok" | "partial" | "unread" | "cached";
 
 export interface FanoutResult {
@@ -516,7 +525,7 @@ export async function runFanout(opts: FanoutOpts): Promise<FanoutResult> {
         continue;
       }
       itemsByFile.set(f.path, items);
-      if (n < f.lines) {
+      if (!isFullyRead(n, f.lines)) {
         status.set(f.path, "partial");
         continue;
       }
