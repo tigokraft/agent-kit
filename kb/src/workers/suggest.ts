@@ -1,0 +1,123 @@
+import type { CatalogEntry } from "./catalog.ts";
+import { getProvider } from "./providers/index.ts";
+import { cooldownUntilFromRuns, type RunRecord } from "./runs.ts";
+import type { Capabilities, Mode } from "./types.ts";
+
+export const SHELL_PREFERENCE_BONUS = 25;
+
+export interface SuggestOptions {
+  mode?: Mode;
+  catalog: readonly CatalogEntry[];
+  runs: readonly RunRecord[];
+  available: Record<string, boolean> | Map<string, boolean>;
+  now?: Date;
+}
+
+export interface SuggestOption {
+  entry: CatalogEntry;
+  score: number;
+  reason: string;
+}
+
+function isAvailable(available: Record<string, boolean> | Map<string, boolean>, provider: string): boolean {
+  if (available instanceof Map) return available.get(provider) === true;
+  return Object.hasOwn(available, provider) && available[provider] === true;
+}
+
+function round1(n: number): number {
+  return Math.round(n * 10) / 10;
+}
+
+function median(values: number[]): number {
+  if (values.length === 0) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  if (sorted.length % 2 === 1) return sorted[mid];
+  return (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+/**
+ * Filter and rank catalog entries for a given task kind and mode.
+ */
+export function suggest(kind: string, opts: SuggestOptions): SuggestOption[] {
+  const mode: Mode = opts.mode ?? "code";
+  const now = opts.now ?? new Date();
+  const preferShell = kind === "test" || kind === "debug";
+  const out: SuggestOption[] = [];
+
+  for (const entry of opts.catalog) {
+    if (!entry.kinds.includes(kind)) continue;
+    if (!isAvailable(opts.available, entry.provider)) continue;
+    if (cooldownUntilFromRuns(opts.runs, entry.provider, now) !== null) continue;
+
+    let caps: Capabilities;
+    try {
+      caps = getProvider(entry.provider).capabilities;
+    } catch {
+      continue;
+    }
+
+    if (mode === "code" && !caps.edits) continue;
+
+    const matching = opts.runs
+      .filter((r) => r.kind === kind && r.provider === entry.provider && r.model === entry.model)
+      .map((r, idx) => ({ r, idx, ms: Date.parse(r.ts) }))
+      .sort((a, b) => {
+        const ams = Number.isFinite(a.ms) ? a.ms : -Infinity;
+        const bms = Number.isFinite(b.ms) ? b.ms : -Infinity;
+        if (bms !== ams) return bms - ams;
+        return a.idx - b.idx;
+      })
+      .slice(0, 20)
+      .map((x) => x.r);
+
+    const priorityScore = entry.priority * 10;
+    const costBonus = entry.cost === "cheap" ? 10 : entry.cost === "medium" ? 0 : -10;
+    const shellBonus = preferShell && caps.shell ? SHELL_PREFERENCE_BONUS : 0;
+
+    let rateScore: number;
+    let durationPenalty: number;
+    let fixupPenalty: number;
+    let rateReason: string;
+    let durReason: string;
+    let fixReason: string;
+
+    if (matching.length === 0) {
+      rateScore = 15;
+      durationPenalty = 0;
+      fixupPenalty = 0;
+      rateReason = "rate +15 (no history)";
+      durReason = "dur -0";
+      fixReason = "fix -0";
+    } else {
+      const okCount = matching.filter((r) => r.status === "ok").length;
+      rateScore = round1((okCount / matching.length) * 30);
+      const medDur = median(matching.map((r) => Math.max(0, r.durationS)));
+      durationPenalty = round1(medDur / 60);
+      const avgFixups = matching.reduce((sum, r) => sum + Math.max(0, r.fixups), 0) / matching.length;
+      fixupPenalty = round1(avgFixups * 5);
+      rateReason = `rate +${rateScore} (${okCount}/${matching.length})`;
+      durReason = `dur -${durationPenalty} (${round1(medDur)}s)`;
+      fixReason = `fix -${fixupPenalty} (${round1(avgFixups)} avg)`;
+    }
+
+    const score = round1(priorityScore + rateScore - durationPenalty - fixupPenalty + costBonus + shellBonus);
+    const costReason = costBonus >= 0 ? `cost +${costBonus}` : `cost ${costBonus}`;
+    const parts = [`prio +${priorityScore}`, rateReason, durReason, fixReason, costReason];
+    if (shellBonus > 0) parts.push(`shell +${shellBonus}`);
+
+    out.push({
+      entry,
+      score,
+      reason: parts.join(", "),
+    });
+  }
+
+  out.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    if (b.entry.priority !== a.entry.priority) return b.entry.priority - a.entry.priority;
+    return a.entry.id.localeCompare(b.entry.id);
+  });
+
+  return out;
+}
