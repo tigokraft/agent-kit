@@ -5,15 +5,17 @@
  *
  * Rules: chunks hold at most maxFiles files and maxLines lines; a file over soloOver lines gets
  * its own chunk; same-directory files are grouped. Each chunk must return JSON
- * `{coverage: {path: linesRead}, items: [{sourceFile, ...}]}`. A failed chunk (bad status,
- * invalid JSON, no coverage) is retried once on the next provider of the chain. If more than half
- * of the chunks still fail the run is aborted and returns no items (callers write nothing).
- * Coverage 0/missing drops the file's items (unread); partial keeps them but is never cached as
- * complete. Cache key: sha1(content) + spec.version, one entry per file.
+ * `{coverage: {path: linesRead}, items: [{sourceFile, ...}]}` (or array-shaped `coverage: [{path, lines}]`;
+ * keys and values are normalized). A failed chunk (bad status, invalid JSON, or items for a file with
+ * no coverage entry) is retried once on the next provider of the chain; if a retry still has items
+ * without coverage, those files become partial. If more than half of the chunks still fail the run is
+ * aborted and returns no items (callers write nothing). Coverage 0/missing (without items) drops the
+ * file's items (unread); partial keeps them but is never cached as complete. Run dir is kept when any
+ * file is unread/partial or any chunk fails. Cache key: sha1(content) + spec.version, one entry per file.
  */
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join, posix } from "node:path";
 import { kbHome } from "../store.ts";
 import { getProvider } from "./providers/index.ts";
 import type { Effort, RunResult } from "./types.ts";
@@ -139,6 +141,7 @@ export interface FanoutResult {
   chunks: { n: number; ok: number; failed: number; retried: number };
   tokens: { input: number; output: number };
   aborted?: string;
+  runDir?: string;
 }
 
 const sha1 = (s: string) => createHash("sha1").update(s).digest("hex");
@@ -175,19 +178,127 @@ class Sem {
 }
 
 interface Validated {
-  coverage: Record<string, number>;
+  coverage: Map<string, number>;
   items: FanoutItem[];
+  missingCoverageFiles: string[];
 }
 
-function validate(data: unknown): Validated | null {
-  if (!data || typeof data !== "object") return null;
+function coverageContract(files: ChunkFile[]): string {
+  const list = files.map((f) => `- ${f.path} (${f.lines} lines)`).join("\n");
+  return [
+    'Return "coverage" as an object whose keys are exactly these paths and whose values are the number of lines you read (the full count if you read the whole file):',
+    list,
+    'Every item in "items" must have "sourceFile" equal to one of these paths.',
+  ].join("\n");
+}
+
+function makePathResolver(chunk: FanoutFile[], root: string): (raw: string) => string | null {
+  const chunkSet = new Set(chunk.map((f) => f.path));
+  const chunkPaths = chunk.map((f) => f.path);
+  const normRoot = root.replace(/\\/g, "/").replace(/\/+$/, "");
+  const roots = normRoot ? [normRoot] : [];
+  try {
+    const rr = realpathSync(root).replace(/\\/g, "/").replace(/\/+$/, "");
+    if (rr && rr !== normRoot) roots.push(rr);
+  } catch {}
+
+  return (raw: string): string | null => {
+    let s = raw.trim().replace(/\\/g, "/");
+    while (s.startsWith("./")) s = s.slice(2);
+    for (const r of roots) {
+      const prefix = `${r}/`;
+      if (s.startsWith(prefix)) {
+        s = s.slice(prefix.length);
+        break;
+      }
+    }
+    while (s.startsWith("./")) s = s.slice(2);
+    if (!s) return null;
+    if (chunkSet.has(s)) return s;
+
+    const base = posix.basename(s);
+    if (base) {
+      const byBase = chunkPaths.filter((p) => posix.basename(p) === base);
+      if (byBase.length === 1) return byBase[0];
+    }
+
+    const rel = s.replace(/^\/+/, "");
+    if (rel) {
+      const bySuffix = chunkPaths.filter((p) => p === rel || p.endsWith(`/${rel}`));
+      if (bySuffix.length === 1) return bySuffix[0];
+      const byRevSuffix = chunkPaths.filter((p) => rel.endsWith(`/${p}`));
+      if (byRevSuffix.length === 1) return byRevSuffix[0];
+    }
+    return null;
+  };
+}
+
+function coerceCoverageValue(val: unknown, fullLines: number): number | null {
+  if (typeof val === "number") return Number.isFinite(val) ? val : null;
+  if (typeof val === "boolean") return val ? fullLines : 0;
+  if (typeof val === "string") {
+    const t = val.trim().toLowerCase();
+    if (!t) return null;
+    if (t === "full" || t === "all") return fullLines;
+    const n = Number(t);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+
+function validate(data: unknown, chunk: FanoutFile[], root: string): Validated | null {
+  if (!data || typeof data !== "object" || Array.isArray(data)) return null;
   const d = data as { coverage?: unknown; items?: unknown };
-  if (!d.coverage || typeof d.coverage !== "object" || Array.isArray(d.coverage)) return null;
+  if (!d.coverage || typeof d.coverage !== "object") return null;
   if (!Array.isArray(d.items)) return null;
-  const items = d.items.filter(
-    (i): i is FanoutItem => !!i && typeof i === "object" && typeof (i as FanoutItem).sourceFile === "string",
-  );
-  return { coverage: d.coverage as Record<string, number>, items };
+
+  const rawEntries: Array<[string, unknown]> = [];
+  if (Array.isArray(d.coverage)) {
+    for (const entry of d.coverage) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+      const e = entry as { path?: unknown; lines?: unknown };
+      if (typeof e.path === "string" && "lines" in e) rawEntries.push([e.path, e.lines]);
+    }
+    if (d.coverage.length > 0 && rawEntries.length === 0) return null;
+  } else {
+    rawEntries.push(...Object.entries(d.coverage));
+  }
+
+  const resolve = makePathResolver(chunk, root);
+  const lineMap = new Map(chunk.map((f) => [f.path, f.lines]));
+  const coverage = new Map<string, number>();
+  for (const [rawKey, rawVal] of rawEntries) {
+    const path = resolve(rawKey);
+    if (!path) continue;
+    const lines = lineMap.get(path);
+    if (lines === undefined) continue;
+    const n = coerceCoverageValue(rawVal, lines);
+    if (n === null) continue;
+    const prev = coverage.get(path);
+    coverage.set(path, prev === undefined ? n : Math.max(prev, n));
+  }
+
+  const items: FanoutItem[] = [];
+  const filesWithItems = new Set<string>();
+  for (const rawItem of d.items) {
+    if (!rawItem || typeof rawItem !== "object" || Array.isArray(rawItem)) continue;
+    const candidate = rawItem as Partial<FanoutItem>;
+    if (typeof candidate.sourceFile !== "string") continue;
+    const item = candidate as FanoutItem;
+    const resolved = resolve(item.sourceFile);
+    if (resolved) {
+      filesWithItems.add(resolved);
+      items.push(resolved === item.sourceFile ? item : { ...item, sourceFile: resolved });
+    } else {
+      items.push(item);
+    }
+  }
+
+  const missingCoverageFiles = chunk
+    .filter((f) => !coverage.has(f.path) && filesWithItems.has(f.path))
+    .map((f) => f.path);
+
+  return { coverage, items, missingCoverageFiles };
 }
 
 export async function runFanout(opts: FanoutOpts): Promise<FanoutResult> {
@@ -245,7 +356,8 @@ export async function runFanout(opts: FanoutOpts): Promise<FanoutResult> {
 
   const runChunk = async (idx: number, chunk: FanoutFile[]): Promise<Validated | null> => {
     const files = chunk.map((f) => contents.get(f.path) as ChunkFile);
-    const prompt = spec.prompt(files);
+    const basePrompt = spec.prompt(files).replace(/\n+$/, "");
+    const prompt = basePrompt ? `${basePrompt}\n\n${coverageContract(files)}` : coverageContract(files);
     const names = files.map((f) => f.path);
     let retried = false;
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -283,10 +395,14 @@ export async function runFanout(opts: FanoutOpts): Promise<FanoutResult> {
       let st: AttemptInfo["status"] = res.status;
       let error = res.error;
       if (res.status === "ok") {
-        v = validate(res.data);
+        v = validate(res.data, chunk, root);
         if (!v) {
           st = "invalid";
           error = "invalid JSON or missing coverage/items";
+        } else if (attempt === 0 && v.missingCoverageFiles.length > 0) {
+          st = "invalid";
+          error = `items without coverage for: ${v.missingCoverageFiles.join(", ")}`;
+          v = null;
         }
       }
       try {
@@ -329,6 +445,7 @@ export async function runFanout(opts: FanoutOpts): Promise<FanoutResult> {
       chunks: stats,
       tokens,
       aborted: `${stats.failed}/${stats.n} chunks failed (run dir kept: ${runDir})`,
+      ...(existsSync(runDir) ? { runDir } : {}),
     };
   }
 
@@ -340,12 +457,21 @@ export async function runFanout(opts: FanoutOpts): Promise<FanoutResult> {
       return;
     }
     for (const f of chunk) {
-      const n = Number(v.coverage[f.path]);
+      const items = v.items.filter((it) => it.sourceFile === f.path);
+      const n = v.coverage.get(f.path);
+      if (n === undefined) {
+        if (items.length > 0) {
+          status.set(f.path, "partial");
+          itemsByFile.set(f.path, items);
+        } else {
+          status.set(f.path, "unread");
+        }
+        continue;
+      }
       if (!Number.isFinite(n) || n <= 0) {
         status.set(f.path, "unread");
         continue;
       }
-      const items = v.items.filter((it) => it.sourceFile === f.path);
       itemsByFile.set(f.path, items);
       if (n < f.lines) {
         status.set(f.path, "partial");
@@ -364,11 +490,16 @@ export async function runFanout(opts: FanoutOpts): Promise<FanoutResult> {
     if (status.get(p) !== "unread") items.push(...(itemsByFile.get(p) ?? []));
   }
   if (opts.reconcile) items = opts.reconcile(items);
-  if (existsSync(runDir)) rmSync(runDir, { recursive: true, force: true });
+  const perFile = paths.map((path) => ({ path, status: status.get(path) ?? "unread" }));
+  const keepRunDir =
+    (stats.failed > 0 || perFile.some((p) => p.status === "unread" || p.status === "partial")) &&
+    existsSync(runDir);
+  if (!keepRunDir && existsSync(runDir)) rmSync(runDir, { recursive: true, force: true });
   return {
     items,
-    perFile: paths.map((path) => ({ path, status: status.get(path) ?? "unread" })),
+    perFile,
     chunks: stats,
     tokens,
+    ...(keepRunDir ? { runDir } : {}),
   };
 }

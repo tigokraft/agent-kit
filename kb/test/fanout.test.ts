@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type AttemptInfo, type Spec, fanoutSchema, planChunks, runFanout } from "../src/workers/fanout.ts";
 import { tmp } from "./helpers.ts";
@@ -42,17 +42,25 @@ function fakeBin(dir: string, name: string, reply: "agy" | "claude"): string {
 const a=process.argv.slice(2);
 if(a[0]==="--version"){console.log("1");process.exit(0)}
 fs.appendFileSync(d+"/calls.log","call\\n");
-const prompt=a.join("\\n");
-const files=[...prompt.matchAll(/^FILE: (\\S+) (\\d+)$/gm)].map(m=>[m[1],+m[2]]);
+const pIdx=a.indexOf("-p");
+const prompt=pIdx>=0?a[pIdx+1]:a.join("\\n");
+fs.writeFileSync(d+"/prompt.txt",prompt);
+const m1=[...prompt.matchAll(/^FILE: (\\S+) (\\d+)$/gm)];
+const files=(m1.length?m1:[...prompt.matchAll(/^- (\\S+) \\((\\d+) lines\\)$/gm)]).map(m=>[m[1],+m[2]]);
 let mode="ok";try{mode=fs.readFileSync(d+"/mode.txt","utf8").trim()}catch{}
-const cov={},items=[];
-for(const [p,n] of files){
-  cov[p]=n;
-  if(mode==="partial")cov[p]=Math.floor(n/2);
-  if(mode==="unread:"+p)cov[p]=0;
-  items.push({sourceFile:p,name:"item-"+p});
+let out;
+if(fs.existsSync(d+"/response.json")){
+  out=fs.readFileSync(d+"/response.json","utf8");
+}else{
+  const cov={},items=[];
+  for(const [p,n] of files){
+    cov[p]=n;
+    if(mode==="partial")cov[p]=Math.floor(n/2);
+    if(mode==="unread:"+p)cov[p]=0;
+    items.push({sourceFile:p,name:"item-"+p});
+  }
+  out=JSON.stringify({coverage:cov,items});
 }
-let out=JSON.stringify({coverage:cov,items});
 if(mode==="garbage")out="not json at all";
 if(mode==="fail"){process.stdout.write("boom");process.exit(1)}
 ${wrap}
@@ -74,6 +82,8 @@ const spec = (version = "1"): Spec => ({
   prompt: (files) => files.map((x) => `FILE: ${x.path} ${x.lines}\n${x.content}`).join("\n"),
 });
 const setMode = (dir: string, m: string) => writeFileSync(join(dir, "mode.txt"), m);
+const setResponse = (dir: string, payload: unknown) =>
+  writeFileSync(join(dir, "response.json"), JSON.stringify(payload));
 const calls = (dir: string) =>
   existsSync(join(dir, "calls.log"))
     ? readFileSync(join(dir, "calls.log"), "utf8").split("\n").filter(Boolean).length
@@ -176,8 +186,172 @@ describe("runFanout", () => {
   });
 
   test("run dir removed on success", async () => {
-    await runFanout(args(mkFiles(2)));
+    const r = await runFanout(args(mkFiles(2)));
+    expect(r.runDir).toBeUndefined();
     const d = join(home, "tmp", "fanout");
     expect(existsSync(d) ? readdirSync(d) : []).toEqual([]);
+  });
+
+  test("run dir kept with raw outputs on unread", async () => {
+    const files = mkFiles(2);
+    setMode(agyDir, `unread:${files[1]}`);
+    const r = await runFanout(args(files));
+    expect(r.runDir).toBeDefined();
+    expect(existsSync(r.runDir!)).toBe(true);
+    expect(readdirSync(r.runDir!)).toContain("chunk_01.json");
+  });
+
+  test("appends coverage contract block listing chunk paths and line counts", async () => {
+    const files = mkFiles(2, 5);
+    const bareSpec: Spec = {
+      id: "bare",
+      version: "1",
+      schema: fanoutSchema(),
+      prompt: () => "Extract facts from the files.",
+    };
+    const r = await runFanout(args(files, { spec: bareSpec }));
+    expect(r.perFile.map((p) => p.status)).toEqual(["ok", "ok"]);
+    const sent = readFileSync(join(agyDir, "prompt.txt"), "utf8");
+    expect(sent).toContain("Extract facts from the files.");
+    expect(sent).toContain('"coverage"');
+    expect(sent).toContain('"sourceFile"');
+    expect(sent).toContain(`${files[0]} (5 lines)`);
+    expect(sent).toContain(`${files[1]} (5 lines)`);
+  });
+
+  test("normalizes absolute, ./, backslash, and trimmed keys and sourceFile", async () => {
+    const files = mkFiles(2);
+    setResponse(agyDir, {
+      coverage: {
+        [join(root, files[0])]: 4,
+        [` ./${files[1].replace("/", "\\")} `]: 4,
+      },
+      items: [
+        { sourceFile: join(root, files[0]), name: "a" },
+        { sourceFile: `./${files[1]}`, name: "b" },
+      ],
+    });
+    const r = await runFanout(args(files));
+    expect(r.perFile.map((p) => p.status)).toEqual(["ok", "ok"]);
+    expect(r.items.map((i) => i.sourceFile)).toEqual(files);
+    expect(r.runDir).toBeUndefined();
+  });
+
+  test("matches unique basename and unique suffix keys", async () => {
+    const files = ["src/a/alpha.ts", "src/b/beta.ts", "pkg/one/index.ts", "pkg/two/index.ts"];
+    for (const p of files) {
+      mkdirSync(join(root, p, ".."), { recursive: true });
+      writeFileSync(join(root, p), "l0\nl1\nl2\nl3\n");
+    }
+    setResponse(agyDir, {
+      coverage: {
+        "alpha.ts": 4,
+        "beta.ts": 4,
+        "one/index.ts": 4,
+        "two/index.ts": 4,
+      },
+      items: [
+        { sourceFile: "alpha.ts", name: "1" },
+        { sourceFile: "beta.ts", name: "2" },
+        { sourceFile: "one/index.ts", name: "3" },
+        { sourceFile: "two/index.ts", name: "4" },
+      ],
+    });
+    const r = await runFanout(args(files));
+    expect(r.perFile.every((p) => p.status === "ok")).toBe(true);
+    expect(r.items.map((i) => i.sourceFile)).toEqual(files);
+  });
+
+  test("coerces string and boolean coverage values", async () => {
+    const files = mkFiles(6);
+    setResponse(agyDir, {
+      coverage: {
+        [files[0]]: "4",
+        [files[1]]: "full",
+        [files[2]]: "all",
+        [files[3]]: true,
+        [files[4]]: false,
+        [files[5]]: "2",
+      },
+      items: files.map((p) => ({ sourceFile: p, name: `item-${p}` })),
+    });
+    const r = await runFanout(args(files));
+    expect(r.perFile).toEqual([
+      { path: files[0], status: "ok" },
+      { path: files[1], status: "ok" },
+      { path: files[2], status: "ok" },
+      { path: files[3], status: "ok" },
+      { path: files[4], status: "unread" },
+      { path: files[5], status: "partial" },
+    ]);
+    expect(r.items.map((i) => i.sourceFile)).toEqual([files[0], files[1], files[2], files[3], files[5]]);
+    expect(calls(agyDir)).toBe(1);
+    expect(r.runDir).toBeDefined();
+  });
+
+  test("accepts array-shaped coverage", async () => {
+    const files = mkFiles(2);
+    setResponse(agyDir, {
+      coverage: [
+        { path: files[0], lines: 4 },
+        { path: `./${files[1]}`, lines: "full" },
+      ],
+      items: files.map((p) => ({ sourceFile: p, name: `item-${p}` })),
+    });
+    const r = await runFanout(args(files));
+    expect(r.perFile.map((p) => p.status)).toEqual(["ok", "ok"]);
+    expect(r.items.map((i) => i.sourceFile)).toEqual(files);
+    expect(r.runDir).toBeUndefined();
+  });
+
+  test("items without coverage trigger a retry", async () => {
+    const files = mkFiles(2);
+    setResponse(agyDir, {
+      coverage: { [files[0]]: 4 },
+      items: files.map((p) => ({ sourceFile: p, name: `item-${p}` })),
+    });
+    const attempts: AttemptInfo[] = [];
+    const r = await runFanout(args(files, { onAttempt: (a: AttemptInfo) => attempts.push(a) }));
+    expect(attempts.map((a) => [a.provider, a.status])).toEqual([
+      ["agy", "invalid"],
+      ["claude", "ok"],
+    ]);
+    expect(r.chunks).toEqual({ n: 1, ok: 1, failed: 0, retried: 1 });
+    expect(r.perFile.map((p) => p.status)).toEqual(["ok", "ok"]);
+    expect(r.runDir).toBeUndefined();
+  });
+
+  test("items without coverage after retry become partial and are not cached", async () => {
+    const files = mkFiles(2);
+    const payload = {
+      coverage: { [files[0]]: 4 },
+      items: files.map((p) => ({ sourceFile: p, name: `item-${p}` })),
+    };
+    setResponse(agyDir, payload);
+    setResponse(claudeDir, payload);
+    const attempts: AttemptInfo[] = [];
+    const r = await runFanout(args(files, { onAttempt: (a: AttemptInfo) => attempts.push(a) }));
+    expect(attempts.map((a) => [a.provider, a.status])).toEqual([
+      ["agy", "invalid"],
+      ["claude", "ok"],
+    ]);
+    expect(r.chunks).toEqual({ n: 1, ok: 1, failed: 0, retried: 1 });
+    expect(r.perFile).toEqual([
+      { path: files[0], status: "ok" },
+      { path: files[1], status: "partial" },
+    ]);
+    expect(r.items.map((i) => i.sourceFile)).toEqual(files);
+    expect(r.runDir).toBeDefined();
+    expect(existsSync(r.runDir!)).toBe(true);
+
+    rmSync(join(agyDir, "response.json"));
+    rmSync(join(claudeDir, "response.json"));
+    const r2 = await runFanout(args(files));
+    expect(r2.perFile).toEqual([
+      { path: files[0], status: "cached" },
+      { path: files[1], status: "ok" },
+    ]);
+    expect(calls(agyDir)).toBe(2);
+    expect(r2.runDir).toBeUndefined();
   });
 });
