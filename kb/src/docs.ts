@@ -1,7 +1,7 @@
 // kb docs: docs pass over README/docs/plans/ADRs/SKILL.md/CLAUDE.md/AGENTS.md/GEMINI.md via the fan-out engine.
 import { createHash } from "node:crypto";
-import { existsSync, rmSync } from "node:fs";
-import { basename, join } from "node:path";
+import { existsSync, realpathSync, rmSync } from "node:fs";
+import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { listSourceFiles } from "./ops.ts";
 import { type KbStore, kbHome, slug } from "./store.ts";
 import { DOCS_ITEM_TYPES, type DocsItem, docsPassSpec, repoDirs, repoFiles } from "./specs/docs-pass.ts";
@@ -17,7 +17,7 @@ export function isDocFile(path: string): boolean {
   if (path.startsWith(".claude/worktrees/")) return false;
   const name = basename(path);
   const lower = name.toLowerCase();
-  if (NAMED.has(name) || lower.startsWith("readme")) return true;
+  if (NAMED.has(name) || /^readme(\.(md|mdx|txt|rst))?$/.test(lower)) return true;
   if (!lower.endsWith(".md")) return false;
   if (path.startsWith("docs/")) return true;
   return segs.slice(0, -1).some((s) => s === "plans" || s === "adr" || s === "decisions");
@@ -51,7 +51,27 @@ const sha1 = (s: string) => createHash("sha1").update(s).digest("hex");
 const srcOf = (e: unknown) => (e as { source?: string }).source;
 
 export function docEntryId(item: DocsItem): string {
-  return `docs-${item.type}-${slug(item.title).slice(0, 50).replace(/-+$/, "")}-${sha1(item.sourceFile).slice(0, 6)}`;
+  const norm = item.title.trim().toLowerCase().replace(/\s+/g, " ");
+  const th = sha1(`${item.type}\0${norm}`).slice(0, 6);
+  return `docs-${item.type}-${slug(item.title).slice(0, 50).replace(/-+$/, "")}-${th}${sha1(item.sourceFile).slice(0, 6)}`;
+}
+
+/** Repo-relative form of a model-returned path, or null when it is absolute or resolves outside the repo. */
+export function safeRepoPath(root: string, raw: string): string | null {
+  const q = raw.trim().replace(/^\.\//, "").replace(/\/+$/, "");
+  if (!q || isAbsolute(q)) return null;
+  const abs = resolve(root, q);
+  const rel = relative(root, abs);
+  if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return null;
+  if (existsSync(abs)) {
+    try {
+      const rr = relative(realpathSync(root), realpathSync(abs));
+      if (rr === ".." || rr.startsWith(`..${sep}`) || isAbsolute(rr)) return null;
+    } catch {
+      return null;
+    }
+  }
+  return rel.split(sep).join("/") || null;
 }
 
 function docsContext(root: string): [string[], string[]] {
@@ -73,14 +93,16 @@ export async function runDocs(store: KbStore, opts: DocsOptions = {}): Promise<D
     partialFiles: [],
     cached: 0,
   };
-  if (opts.force) rmSync(join(kbHome(), "cache", "fanout", "docs-pass"), { recursive: true, force: true });
+  const cacheDir = join(kbHome(), "cache", "fanout", "docs-pass", sha1(root).slice(0, 12));
+  if (opts.force) rmSync(cacheDir, { recursive: true, force: true });
   const res = await runFanout({
     spec: docsPassSpec(...docsContext(root)),
     files,
     root,
     chain,
-    ...(opts.model ? { models: Object.fromEntries(chain.map((p) => [p, opts.model as string])) } : {}),
-    ...(opts.effort ? { efforts: Object.fromEntries(chain.map((p) => [p, opts.effort as Effort])) } : {}),
+    cacheDir,
+    ...(opts.model ? { models: { [chain[0]]: opts.model } } : {}),
+    ...(opts.effort ? { efforts: { [chain[0]]: opts.effort } } : {}),
   });
   if (res.aborted) {
     report.aborted = res.aborted;
@@ -112,9 +134,11 @@ export async function runDocs(store: KbStore, opts: DocsOptions = {}): Promise<D
     }
     const paths: string[] = [];
     for (const p of Array.isArray(it.paths) ? it.paths : []) {
-      const q = String(p).trim().replace(/^\.\//, "").replace(/\/+$/, "");
-      if (!q) continue;
-      if (existsSync(join(root, q))) {
+      const raw = String(p).trim();
+      if (!raw) continue;
+      const q = safeRepoPath(root, raw);
+      if (q === null) report.droppedPaths.push(`${doc}: ${raw} (outside repo)`);
+      else if (existsSync(join(root, q))) {
         if (!paths.includes(q)) paths.push(q);
       } else report.droppedPaths.push(`${doc}: ${q}`);
     }
@@ -146,7 +170,7 @@ export async function runDocs(store: KbStore, opts: DocsOptions = {}): Promise<D
     const doc = tag.slice(4);
     const st = status.get(doc);
     const gone = !current.has(doc) && !existsSync(join(root, doc));
-    const reread = st !== undefined && st !== "unread";
+    const reread = st === "ok" || st === "cached";
     if ((gone || reread) && !(fresh.get(doc)?.has(e.id) ?? false)) stale.push(e.id);
   }
   if (stale.length) report.deleted = store.delete(stale).deleted;

@@ -43,44 +43,140 @@ interface LineComment {
   whole: boolean;
 }
 
-/** Comment text of each line (null when none). Tracks string literals and block comments best-effort. */
+/** True when a "/" at position i of a code line starts a regex literal (best effort, conservative). */
+function regexEnd(line: string, i: number): number {
+  const before = line.slice(0, i).trimEnd();
+  const prev = before[before.length - 1];
+  if (before !== "" && !"=(,:[!&|?{};".includes(prev) && !/(^|[^\w$])return$/.test(before)) return -1;
+  let inClass = false;
+  for (let j = i + 1; j < line.length; j++) {
+    const c = line[j];
+    if (c === "\\") j++;
+    else if (c === "[") inClass = true;
+    else if (c === "]") inClass = false;
+    else if (c === "/" && !inClass) {
+      let k = j + 1;
+      while (k < line.length && /[a-z]/i.test(line[k])) k++;
+      return k - 1;
+    }
+  }
+  return -1;
+}
+
+type Mode = "code" | "block" | "tmpl" | "triple";
+
+/** Comment text of each line (null when none). Tracks strings (template literals, Python triple quotes) and block comments across lines, best-effort. */
 function commentsOfLines(lines: string[], st: Style): (LineComment | null)[] {
   const out: (LineComment | null)[] = [];
-  let inBlock = false;
+  let mode: Mode = "code";
+  let tq = "";
   for (const line of lines) {
-    if (inBlock) {
-      const end = line.indexOf("*/");
-      const body = end >= 0 ? line.slice(0, end) : line;
-      if (end >= 0) inBlock = false;
-      out.push({ text: body.replace(/^\s*\*+\s?/, "").trim(), whole: true });
-      continue;
-    }
+    const found: LineComment[] = [];
+    let codeSeen = false;
     let quote = "";
-    let found: LineComment | null = null;
-    for (let i = 0; i < line.length && !found; i++) {
+    let i = 0;
+    let blockStart = 0;
+    let blockOpenedHere = false;
+    const closeBlock = (end: number) => {
+      let text = line.slice(blockStart, end);
+      text = blockOpenedHere ? text.replace(/^\*+/, "") : text.replace(/^\s*\*+\s?/, "");
+      found.push({ text: text.trim(), whole: false });
+    };
+    if (mode === "block") blockStart = 0;
+    while (i < line.length) {
+      if (mode === "block") {
+        const end = line.indexOf("*/", i);
+        if (end < 0) {
+          closeBlock(line.length);
+          i = line.length;
+        } else {
+          closeBlock(end);
+          mode = "code";
+          i = end + 2;
+        }
+        continue;
+      }
+      if (mode === "tmpl") {
+        const c = line[i];
+        if (c === "\\") i++;
+        else if (c === "`") mode = "code";
+        i++;
+        continue;
+      }
+      if (mode === "triple") {
+        if (line[i] === "\\") i++;
+        else if (line.startsWith(tq, i)) {
+          mode = "code";
+          i += 2;
+        }
+        i++;
+        continue;
+      }
       const c = line[i];
       if (quote) {
         if (c === "\\") i++;
         else if (c === quote) quote = "";
+        i++;
         continue;
       }
-      const whole = line.slice(0, i).trim() === "";
+      if (st.hash && (line.startsWith('"""', i) || line.startsWith("'''", i))) {
+        mode = "triple";
+        tq = line.slice(i, i + 3);
+        codeSeen = true;
+        i += 3;
+        continue;
+      }
+      if (c === "`" && st.slash) {
+        mode = "tmpl";
+        codeSeen = true;
+        i++;
+        continue;
+      }
       if (c === '"' || c === "`" || (c === "'" && line.indexOf("'", i + 1) > 0)) {
         quote = c;
-      } else if (st.slash && c === "/" && line[i + 1] === "/") {
-        found = { text: line.slice(i + 2).replace(/^[/!]+/, "").trim(), whole };
-      } else if (st.slash && c === "/" && line[i + 1] === "*") {
-        const rest = line.slice(i + 2);
-        const end = rest.indexOf("*/");
-        if (end < 0) inBlock = true;
-        found = { text: (end >= 0 ? rest.slice(0, end) : rest).replace(/^\*+/, "").trim(), whole };
-      } else if (st.hash && c === "#" && (i === 0 || /[\s;]/.test(line[i - 1]))) {
-        found = { text: line.slice(i + 1).replace(/^#+/, "").trim(), whole };
-      } else if (st.dash && c === "-" && line[i + 1] === "-") {
-        found = { text: line.slice(i + 2).trim(), whole };
+        codeSeen = true;
+        i++;
+        continue;
       }
+      if (st.slash && c === "/" && line[i + 1] === "/") {
+        found.push({ text: line.slice(i + 2).replace(/^[/!]+/, "").trim(), whole: false });
+        break;
+      }
+      if (st.slash && c === "/" && line[i + 1] === "*") {
+        mode = "block";
+        blockStart = i + 2;
+        blockOpenedHere = true;
+        i += 2;
+        // closing handled by the block branch; later segments on this line are continuation-free
+        const end = line.indexOf("*/", i);
+        closeBlock(end < 0 ? line.length : end);
+        blockOpenedHere = false;
+        if (end < 0) i = line.length;
+        else {
+          mode = "code";
+          i = end + 2;
+        }
+        continue;
+      }
+      if (st.slash && c === "/") {
+        const e = regexEnd(line, i);
+        codeSeen = true;
+        i = e >= 0 ? e + 1 : i + 1;
+        continue;
+      }
+      if (st.hash && c === "#" && (i === 0 || /[\s;]/.test(line[i - 1]))) {
+        found.push({ text: line.slice(i + 1).replace(/^#+/, "").trim(), whole: false });
+        break;
+      }
+      if (st.dash && c === "-" && line[i + 1] === "-") {
+        found.push({ text: line.slice(i + 2).trim(), whole: false });
+        break;
+      }
+      if (!/\s/.test(c)) codeSeen = true;
+      i++;
     }
-    out.push(found);
+    for (const f of found) f.whole = !codeSeen;
+    out.push(found.find((f) => TAG_RE.test(f.text)) ?? found[0] ?? null);
   }
   return out;
 }
@@ -138,10 +234,11 @@ export function harvestTitle(text: string): string {
   return t;
 }
 
-/** Stable per path + tag + first-sentence text: wording edits of continuation lines update in place. */
-export function harvestId(h: HarvestedComment): string {
+/** Stable per path + tag + first-sentence text (+ occurrence index when identical ones repeat in a file): wording edits of continuation lines update in place. */
+export function harvestId(h: HarvestedComment, occurrence = 0): string {
   const hash = createHash("sha1").update(`${h.path}\0${h.tag}\0${harvestTitle(h.text)}`).digest("hex").slice(0, 8);
-  return `harvest-${h.tag.toLowerCase()}-${slug(h.path).slice(0, 40).replace(/-+$/, "")}-${hash}`;
+  const occ = occurrence > 0 ? `-${occurrence + 1}` : "";
+  return `harvest-${h.tag.toLowerCase()}-${slug(h.path).slice(0, 40).replace(/-+$/, "")}-${hash}${occ}`;
 }
 
 export interface HarvestEntry {
@@ -155,8 +252,12 @@ export interface HarvestEntry {
 
 export function harvestEntries(hs: HarvestedComment[]): HarvestEntry[] {
   const byId = new Map<string, HarvestEntry>();
+  const seen = new Map<string, number>();
   for (const h of hs) {
-    const id = harvestId(h);
+    const base = harvestId(h);
+    const n = seen.get(base) ?? 0;
+    seen.set(base, n + 1);
+    const id = harvestId(h, n);
     byId.set(id, {
       id,
       type: h.tag === "WHY" ? "decision" : h.tag === "NOTE" ? "note" : "gotcha",
@@ -174,6 +275,8 @@ export interface HarvestResult {
   written: number;
   unchanged: number;
   deleted: string[];
+  /** ids owned by a non-harvest entry (human/orchestrator/...): left untouched. */
+  skippedProtected: string[];
 }
 
 const same = (a: Entry, e: HarvestEntry) =>
@@ -186,14 +289,22 @@ const same = (a: Entry, e: HarvestEntry) =>
 export function runHarvest(store: KbStore, opts: { dryRun?: boolean; files?: string[] } = {}): HarvestResult {
   if (!store.root) throw new Error("harvest needs a repo");
   const entries = harvestEntries(harvestComments(store.root, opts.files));
-  const existing = store.load().filter((e) => e.source === "comment" && e.tags?.includes("harvested"));
-  const have = new Map(existing.map((e) => [e.id, e]));
+  const all = store.load();
+  const byId = new Map(all.map((e) => [e.id, e]));
+  const isHarvest = (e: Entry) => e.source === "comment" && !!e.tags?.includes("harvested");
+  const scope = opts.files ? new Set(opts.files) : null;
+  const existing = all.filter((e) => isHarvest(e) && (!scope || (e.paths ?? []).some((p) => scope.has(p))));
   const keep = new Set(entries.map((e) => e.id));
   const deleted = existing.filter((e) => !keep.has(e.id)).map((e) => e.id);
+  const skippedProtected: string[] = [];
   let written = 0;
   let unchanged = 0;
   for (const e of entries) {
-    const prev = have.get(e.id);
+    const prev = byId.get(e.id);
+    if (prev && !isHarvest(prev)) {
+      skippedProtected.push(e.id);
+      continue;
+    }
     if (prev && same(prev, e)) {
       unchanged++;
       continue;
@@ -203,5 +314,5 @@ export function runHarvest(store: KbStore, opts: { dryRun?: boolean; files?: str
     store.put({ ...e, author: "harvest", source: "comment", confidence: "extracted" } as Parameters<KbStore["put"]>[0]);
   }
   if (!opts.dryRun && deleted.length) store.delete(deleted);
-  return { entries, written, unchanged, deleted };
+  return { entries, written, unchanged, deleted, skippedProtected };
 }
