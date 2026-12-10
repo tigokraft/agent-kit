@@ -4,7 +4,7 @@ import { resolveRepoRoot } from "../kb/src/store.ts";
 import { allowFromTest } from "../kb/src/workers/allowlist.ts";
 import { loadCatalog } from "../kb/src/workers/catalog.ts";
 import { detectAll, getProvider } from "../kb/src/workers/providers/index.ts";
-import { appendRun, cooldownUntil, readRuns } from "../kb/src/workers/runs.ts";
+import { appendRun, healthOf, readRuns, type ProviderHealth } from "../kb/src/workers/runs.ts";
 import { suggest } from "../kb/src/workers/suggest.ts";
 import type { Effort, Mode, Provider, RunResult, RunStatus } from "../kb/src/workers/types.ts";
 import {
@@ -45,6 +45,7 @@ export interface WorkOptions {
   suggest?: string;
   detect: boolean;
   runs?: number;
+  probe?: string | true;
 }
 
 export interface WorkRunOutput {
@@ -75,6 +76,7 @@ export function parseWorkArgs(args: string[]): WorkOptions | { error: string } {
   const values = new Map<string, string>();
   const bools = new Set<string>();
   let runsLimit: number | undefined;
+  let probeTarget: string | true | undefined;
 
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
@@ -94,6 +96,17 @@ export function parseWorkArgs(args: string[]): WorkOptions | { error: string } {
       continue;
     }
 
+    if (name === "probe") {
+      const next = args[i + 1];
+      if (next !== undefined && !next.startsWith("--")) {
+        probeTarget = next;
+        i++;
+      } else {
+        probeTarget = true;
+      }
+      continue;
+    }
+
     if (BOOL_FLAGS.has(name)) {
       bools.add(name);
     } else if (VALUE_FLAGS.has(name)) {
@@ -105,8 +118,21 @@ export function parseWorkArgs(args: string[]): WorkOptions | { error: string } {
     }
   }
 
-  const infoModes = [bools.has("detect"), values.has("suggest"), runsLimit !== undefined].filter(Boolean).length;
-  if (infoModes > 1) return { error: "--detect, --suggest, and --runs cannot be combined" };
+  const infoModes = [
+    bools.has("detect"),
+    values.has("suggest"),
+    runsLimit !== undefined,
+    probeTarget !== undefined,
+  ].filter(Boolean).length;
+  if (infoModes > 1) return { error: "--detect, --suggest, --runs, and --probe cannot be combined" };
+
+  if (typeof probeTarget === "string") {
+    try {
+      getProvider(probeTarget);
+    } catch (e) {
+      return { error: (e as Error).message };
+    }
+  }
 
   const modeRaw = values.get("mode") ?? "code";
   if (!VALID_MODES.has(modeRaw)) return { error: `--mode must be one of: code, review, extract` };
@@ -130,7 +156,7 @@ export function parseWorkArgs(args: string[]): WorkOptions | { error: string } {
     if (fallback.length === 0) return { error: "--fallback needs at least one provider name" };
   }
 
-  if (runsLimit === undefined && !bools.has("detect") && !values.has("suggest")) {
+  if (runsLimit === undefined && !bools.has("detect") && !values.has("suggest") && probeTarget === undefined) {
     for (const p of [provider, ...fallback]) {
       try {
         getProvider(p);
@@ -161,11 +187,12 @@ export function parseWorkArgs(args: string[]): WorkOptions | { error: string } {
     suggest: values.get("suggest"),
     detect: bools.has("detect"),
     runs: runsLimit,
+    probe: probeTarget,
   };
 }
 
 export function workStatusLine(
-  status: RunStatus | "cooling_down",
+  status: RunStatus | "cooling_down" | "blocked",
   mode: Mode,
   provider: string,
   model: string,
@@ -217,17 +244,30 @@ async function withEnv<T>(env: Record<string, string | undefined>, fn: () => Pro
   }
 }
 
+function collapseSpaces(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+function formatHealthLabel(h: ProviderHealth): string {
+  if (h.state === "cooling") return h.until ? `cooling until ${h.until}` : "cooling";
+  if (h.state === "blocked") return h.reason ? `blocked (${collapseSpaces(h.reason)})` : "blocked";
+  return h.state;
+}
+
 async function runDetect(o: WorkOptions): Promise<WorkRunOutput> {
   const repoRoot = resolveRepoRoot(o.dir ?? process.cwd()) ?? undefined;
   const { entries, warnings } = loadCatalog(repoRoot);
   const detected = await detectAll();
+  const runs = readRuns();
+  const now = new Date();
   const lines = detected.map((d) => {
     const ids = entries.filter((e) => e.provider === d.name).map((e) => e.id);
     const status = d.available ? `available${d.version ? ` (${d.version})` : ""}` : "unavailable";
     const enabled = d.available
       ? ids.length ? ids.join(", ") : "none"
       : `none (catalog: ${ids.length ? ids.join(", ") : "none"})`;
-    return `${d.name}: ${status} · enables: ${enabled}`;
+    const health = formatHealthLabel(healthOf(d.name, runs, now));
+    return `${d.name}: ${status} · enables: ${enabled} · health: ${health}`;
   });
   return { code: 0, stdout: lines.join("\n"), stderr: warnings.join("\n") };
 }
@@ -239,22 +279,116 @@ async function runSuggest(o: WorkOptions): Promise<WorkRunOutput> {
   const available: Record<string, boolean> = {};
   for (const d of detected) available[d.name] = d.available;
 
-  const ranked = suggest(o.suggest!, {
+  const { options: ranked, excluded } = suggest(o.suggest!, {
     mode: o.mode,
     catalog: entries,
     runs: readRuns(),
     available,
     now: new Date(),
   });
+  const excludedLine =
+    excluded.length > 0
+      ? `excluded: ${excluded.map((e) => `${e.provider} (${e.state}: ${collapseSpaces(e.reason)})`).join(", ")}`
+      : null;
   if (ranked.length === 0) {
-    return { code: 0, stdout: "No matching workers.", stderr: warnings.join("\n") };
+    const stdout = excludedLine ? `No matching workers.\n${excludedLine}` : "No matching workers.";
+    return { code: 0, stdout, stderr: warnings.join("\n") };
   }
   const idWidth = Math.max(2, ...ranked.map((r) => r.entry.id.length));
   const lines = [
     `${"ID".padEnd(idWidth)}  SCORE  REASON`,
     ...ranked.map((r) => `${r.entry.id.padEnd(idWidth)}  ${String(r.score).padStart(5)}  ${r.reason}`),
+    ...(excludedLine ? [excludedLine] : []),
   ];
   return { code: 0, stdout: lines.join("\n"), stderr: warnings.join("\n") };
+}
+
+const PROBE_PROMPT = 'Return {"ok": true}';
+const PROBE_SCHEMA = {
+  type: "object",
+  required: ["ok"],
+  properties: {
+    ok: { type: "boolean" },
+  },
+};
+const PROBE_TIMEOUT_S = 60;
+
+async function runProbe(o: WorkOptions): Promise<WorkRunOutput> {
+  const cwd = o.dir ?? process.cwd();
+  const repo = resolveRepoRoot(cwd) ?? undefined;
+  let targets: Provider[];
+
+  if (typeof o.probe === "string") {
+    const p = getProvider(o.probe);
+    const det = await p.detect();
+    if (!det.available) {
+      return { code: 3, stdout: `${p.name} · unavailable · 0s · binary not available`, stderr: "" };
+    }
+    targets = [p];
+  } else {
+    const detected = await detectAll();
+    targets = detected.filter((d) => d.available).map((d) => getProvider(d.name));
+    if (targets.length === 0) {
+      return { code: 0, stdout: "No available providers.", stderr: "" };
+    }
+  }
+
+  const results = await Promise.all(
+    targets.map(async (provider) => {
+      const res = await provider.run({
+        prompt: PROBE_PROMPT,
+        mode: "extract",
+        cwd,
+        ...(o.model && typeof o.probe === "string" ? { model: o.model } : {}),
+        effort: "low",
+        schema: PROBE_SCHEMA,
+        timeoutS: PROBE_TIMEOUT_S,
+      });
+      let status: RunStatus = res.status;
+      let error = res.error;
+      if (status === "ok") {
+        const okVal =
+          res.data && typeof res.data === "object" && !Array.isArray(res.data)
+            ? (res.data as { ok?: unknown }).ok
+            : undefined;
+        if (typeof okVal !== "boolean") {
+          status = "failed";
+          error = error || "probe response missing boolean ok";
+        }
+      }
+      return { res, status, error };
+    }),
+  );
+
+  const lines: string[] = [];
+  for (const { res, status, error } of results) {
+    const note = error || (status !== "ok" ? `${res.provider} ${status}` : undefined);
+    const durationS = Number(res.durationS.toFixed(2));
+    appendRun({
+      ts: new Date().toISOString(),
+      kind: "probe",
+      provider: res.provider,
+      model: res.model,
+      effort: "low",
+      mode: "extract",
+      status,
+      durationS,
+      tokensIn: res.tokens.input,
+      tokensOut: res.tokens.output,
+      changedFiles: 0,
+      fixups: 0,
+      ...(repo ? { repo } : {}),
+      ...(note ? { note } : {}),
+    });
+    const errPart = note ? ` · ${collapseSpaces(note)}` : "";
+    lines.push(`${res.provider} · ${status} · ${durationS}s${errPart}`);
+  }
+
+  return {
+    code: results.some((r) => r.status === "ok") ? 0 : 1,
+    stdout: lines.join("\n"),
+    stderr: "",
+  };
 }
 
 function runListRuns(limit: number): WorkRunOutput {
@@ -270,10 +404,25 @@ function runListRuns(limit: number): WorkRunOutput {
 
 interface AttemptInfo {
   provider: string;
-  status: RunStatus | "cooling_down";
+  status: RunStatus | "cooling_down" | "blocked";
 }
 
-/** Execute work-run CLI flow, returning exit code (0 ok, 1 failed, 2 usage, 3 cooling down or unavailable) and output. */
+interface SkippedProvider {
+  provider: string;
+  state: "cooling" | "blocked";
+  until?: string;
+  reason?: string;
+}
+
+function formatSkipMessage(skip: SkippedProvider): string {
+  if (skip.state === "cooling") {
+    return `provider "${skip.provider}" is cooling down until ${skip.until} (pass --force to override)`;
+  }
+  const reason = skip.reason ? `: ${collapseSpaces(skip.reason)}` : "";
+  return `provider "${skip.provider}" is blocked${reason} (pass --force to override, or --probe ${skip.provider})`;
+}
+
+/** Execute work-run CLI flow, returning exit code (0 ok, 1 failed, 2 usage, 3 cooling down, blocked, or unavailable) and output. */
 export async function run(
   args: string[],
   brief: string,
@@ -287,6 +436,7 @@ export async function run(
     if (o.detect) return runDetect(o);
     if (o.suggest !== undefined) return runSuggest(o);
     if (o.runs !== undefined) return runListRuns(o.runs);
+    if (o.probe !== undefined) return runProbe(o);
 
     if (!brief) return usage("empty brief on stdin");
 
@@ -301,21 +451,30 @@ export async function run(
     }
 
     const chain = [o.provider, ...o.fallback.filter((p) => p !== o.provider)];
+    const runs = readRuns();
     const before = o.mode === "code" ? snapshot(cwd) : new Map<string, FileState>();
     const attempts: AttemptInfo[] = [];
 
     let lastRes: RunResult | null = null;
     let lastAfter: Map<string, FileState> = before;
     let lastChanged: string[] = [];
-    let lastCooldown: { provider: string; until: Date } | null = null;
+    let lastSkipped: SkippedProvider | null = null;
 
     for (let i = 0; i < chain.length; i++) {
       const providerName = chain[i];
       const now = new Date();
-      const cd = o.force ? null : cooldownUntil(providerName, now);
-      if (cd !== null) {
-        lastCooldown = { provider: providerName, until: cd };
-        attempts.push({ provider: providerName, status: "cooling_down" });
+      const health = o.force ? null : healthOf(providerName, runs, now);
+      if (health && (health.state === "cooling" || health.state === "blocked")) {
+        lastSkipped = {
+          provider: providerName,
+          state: health.state,
+          ...(health.until ? { until: health.until } : {}),
+          ...(health.reason ? { reason: health.reason } : {}),
+        };
+        attempts.push({
+          provider: providerName,
+          status: health.state === "cooling" ? "cooling_down" : "blocked",
+        });
         if (i < chain.length - 1) continue;
         break;
       }
@@ -342,6 +501,7 @@ export async function run(
 
       const after = o.mode === "code" ? snapshot(cwd) : new Map<string, FileState>();
       const changed = o.mode === "code" ? changedBetween(before, after) : [];
+      const note = res.error || (res.status !== "ok" ? `${res.provider} ${res.status}` : undefined);
 
       appendRun({
         ts: new Date().toISOString(),
@@ -357,7 +517,7 @@ export async function run(
         changedFiles: changed.length,
         fixups: o.continue ? 1 : 0,
         repo: root,
-        ...(res.error ? { note: res.error } : {}),
+        ...(note ? { note } : {}),
       });
 
       attempts.push({ provider: res.provider, status: res.status });
@@ -388,26 +548,27 @@ export async function run(
       break;
     }
 
-    if (!lastRes && lastCooldown) {
+    if (!lastRes && lastSkipped) {
+      const statusLabel = lastSkipped.state === "cooling" ? "cooling_down" : "blocked";
       const lines = [
-        workStatusLine("cooling_down", o.mode, lastCooldown.provider, o.model ?? "default", 0),
+        workStatusLine(statusLabel, o.mode, lastSkipped.provider, o.model ?? "default", 0),
+        ...(attempts.length > 1
+          ? [`FALLBACK: ${attempts.map((a) => `${a.provider} (${a.status})`).join(" -> ")}`]
+          : []),
         "",
-        `provider "${lastCooldown.provider}" is cooling down until ${lastCooldown.until.toISOString()} (pass --force to override)`,
+        formatSkipMessage(lastSkipped),
       ];
       return { code: 3, stdout: lines.join("\n"), stderr: "" };
     }
 
-    if (lastCooldown && lastRes && FALLBACK_STATUSES.has(lastRes.status)) {
+    if (lastSkipped && lastRes && FALLBACK_STATUSES.has(lastRes.status)) {
       const lines = [
         workStatusLine(lastRes.status, o.mode, lastRes.provider, lastRes.model, Math.round(lastRes.durationS), lastRes.tokens),
       ];
       if (attempts.length > 1) {
         lines.push(`FALLBACK: ${attempts.map((a) => `${a.provider} (${a.status})`).join(" -> ")}`);
       }
-      lines.push(
-        "",
-        `provider "${lastCooldown.provider}" is cooling down until ${lastCooldown.until.toISOString()} (pass --force to override)`,
-      );
+      lines.push("", formatSkipMessage(lastSkipped));
       return { code: 3, stdout: lines.join("\n"), stderr: "" };
     }
 
