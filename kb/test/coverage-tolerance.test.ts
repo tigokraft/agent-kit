@@ -26,7 +26,11 @@ describe("coverage tolerance", () => {
 });
 
 describe("file-summary prompt", () => {
-  test("version bumped", () => expect(fileSummarySpec.version).toBe("file-summary@3"));
+  test("version bumped", () => expect(fileSummarySpec.version).toBe("file-summary@4"));
+  test("header states the real line count", () => {
+    expect(fileSummarySpec.prompt([cf("a.ts", 1500)])).toContain("=== FILE: a.ts (1500 lines) ===");
+    expect(fileSummarySpec.prompt([cf("big.ts", 5000)])).toContain("=== FILE: big.ts (5000 lines, first 4000 shown) ===");
+  });
   test("1500-line file appears whole", () => {
     const p = fileSummarySpec.prompt([cf("a.ts", 1500)]);
     expect(p).toContain("line0\n");

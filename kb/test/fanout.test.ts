@@ -217,6 +217,8 @@ describe("runFanout", () => {
     expect(sent).toContain('"sourceFile"');
     expect(sent).toContain(`${files[0]} (5 lines)`);
     expect(sent).toContain(`${files[1]} (5 lines)`);
+    expect(sent).toContain("never an estimate");
+    expect(sent).toContain("line count from the file");
   });
 
   test("normalizes absolute, ./, backslash, and trimmed keys and sourceFile", async () => {

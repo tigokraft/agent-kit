@@ -203,7 +203,7 @@ interface Validated {
 function coverageContract(files: ChunkFile[]): string {
   const list = files.map((f) => `- ${f.path} (${f.lines} lines)`).join("\n");
   return [
-    'Return "coverage" as an array with one entry {"path": <exactly one of these paths>, "lines": <number of lines you read (the full count if you read the whole file)>} per file:',
+    'Return "coverage" as an array with one entry {"path": <exactly one of these paths>, "lines": <number of lines you read>} per file. "lines" must be the line count from the file\'s header when you read the whole file, or the number of the last line you actually read otherwise; never an estimate:',
     list,
     'Every item in "items" must have "sourceFile" equal to one of these paths.',
   ].join("\n");

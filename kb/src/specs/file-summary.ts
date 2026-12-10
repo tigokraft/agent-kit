@@ -8,20 +8,23 @@ export const DATA_NOTE =
 /** Safety cap: a single file above this many lines is sent truncated (and is legitimately partial). */
 export const MAX_PROMPT_LINES_PER_FILE = 4000;
 
-function renderFile(f: { path: string; content: string }): string {
+function renderFile(f: { path: string; content: string; lines?: number }): string {
   const lines = f.content.split("\n");
+  const total = f.lines ?? (f.content === "" ? 0 : f.content.endsWith("\n") ? lines.length - 1 : lines.length);
+  let header = `=== FILE: ${f.path} (${total} lines) ===`;
   let content = f.content;
   let note = "";
   if (lines.length > MAX_PROMPT_LINES_PER_FILE) {
     content = lines.slice(0, MAX_PROMPT_LINES_PER_FILE).join("\n");
+    header = `=== FILE: ${f.path} (${total} lines, first ${MAX_PROMPT_LINES_PER_FILE} shown) ===`;
     note = `\n[NOTE: this file is truncated here: only its first ${MAX_PROMPT_LINES_PER_FILE} lines are shown; report coverage for the lines you actually saw]`;
   }
-  return `### ${f.path}\n\`\`\`\n${content}\n\`\`\`${note}`;
+  return `${header}\n\`\`\`\n${content}\n\`\`\`${note}`;
 }
 
 export const fileSummarySpec: Spec = {
   id: "file-summary",
-  version: "file-summary@3",
+  version: "file-summary@4",
   schema: fanoutSchema({ title: { type: "string" }, body: { type: "string" } }, ["title", "body"]),
   prompt(files) {
     const parts = files.map(renderFile);
