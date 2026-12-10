@@ -14,6 +14,8 @@ const CORE_Q = `
 (call_expression function: (import) arguments: (arguments (string (string_fragment) @imp)))
 (call_expression function: (identifier) @call)
 (call_expression function: (member_expression property: (property_identifier) @call))
+(call_expression function: (await_expression (identifier) @call))
+(call_expression function: (await_expression (member_expression property: (property_identifier) @call)))
 (new_expression constructor: (identifier) @call)
 `;
 const TS_ONLY_Q = `

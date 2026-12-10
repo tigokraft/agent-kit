@@ -3,6 +3,7 @@ import { mkdirSync, rmSync, utimesSync } from "node:fs";
 import { join } from "node:path";
 import { extractFile } from "../src/code/extract.ts";
 import { CodeIndex, GENERATED_DIRS, codeIndexFor, shouldAbortShrink } from "../src/code/index.ts";
+import { extractorVersion } from "../src/code/version.ts";
 import { KbStore } from "../src/store.ts";
 import { sandbox, write } from "./helpers.ts";
 
@@ -114,6 +115,37 @@ describe("CodeIndex incremental refresh", () => {
     expect(idx.stats()).toEqual({ files: 3, defs: 5, calls: 7 });
     expect(idx.outline("src/sub/index.ts")).toBeNull();
     expect(idx.imports("src/app.ts").find((i) => i.source === "./sub")?.resolved).toBeNull();
+  });
+
+  test("extractorVersion is a stable 12-char hex string", () => {
+    expect(extractorVersion()).toMatch(/^[0-9a-f]{12}$/);
+    expect(extractorVersion()).toBe(extractorVersion());
+  });
+
+  test("same extractor version: second refresh parses 0", async () => {
+    seedRepo(sb.repo);
+    const idx = new CodeIndex(store.index(), sb.repo);
+    expect((await idx.refresh({ version: "v1" })).parsed).toBe(4);
+    expect(await idx.refresh({ version: "v1" })).toEqual({ parsed: 0, removed: 0, unchanged: 4, errors: [] });
+  });
+
+  test("changed extractor version: second refresh re-parses all files", async () => {
+    seedRepo(sb.repo);
+    const idx = new CodeIndex(store.index(), sb.repo);
+    await idx.refresh({ version: "v1" });
+    const before = idx.stats();
+    const r = await idx.refresh({ version: "v2" });
+    expect(r).toEqual({ parsed: 4, removed: 0, unchanged: 0, errors: [] });
+    expect(idx.stats()).toEqual(before);
+    expect(await idx.refresh({ version: "v2" })).toEqual({ parsed: 0, removed: 0, unchanged: 4, errors: [] });
+  });
+
+  test("missing stored version (pre-versioned index) re-parses all files", async () => {
+    seedRepo(sb.repo);
+    const idx = new CodeIndex(store.index(), sb.repo);
+    await idx.refresh({ version: "v1" });
+    store.index().run("DELETE FROM code_meta");
+    expect(await idx.refresh({ version: "v1" })).toEqual({ parsed: 4, removed: 0, unchanged: 0, errors: [] });
   });
 
   test("extraction error keeps previous rows and records path in errors", async () => {
@@ -489,5 +521,24 @@ describe("shrink guard", () => {
     expect(res.removed).toBe(0);
     expect(idx.stats()).toEqual({ files: 4, defs: 6, calls: 7 });
     expect(idx.outline("src/util.ts")).not.toBeNull();
+  });
+
+  test("version change is not a shrink: rebuild proceeds where the same-version refresh would abort", async () => {
+    seedRepo(sb.repo);
+    const idx = new CodeIndex(store.index(), sb.repo);
+    await idx.refresh({ version: "v1" });
+    expect(idx.stats()).toEqual({ files: 4, defs: 6, calls: 7 });
+
+    // Same shape as the abort test above: listing drops 2 files holding 4 of 6 defs, none deleted from disk.
+    const files = ["src/app.ts", "src/sub/index.ts"];
+    const same = await idx.refresh({ version: "v1", listFiles: () => files });
+    expect(same.aborted).toBeTruthy();
+    expect(idx.stats()).toEqual({ files: 4, defs: 6, calls: 7 });
+
+    const r = await idx.refresh({ version: "v2", listFiles: () => files });
+    expect(r.aborted).toBeUndefined();
+    expect(r).toEqual({ parsed: 2, removed: 0, unchanged: 0, errors: [] });
+    expect(idx.stats().files).toBe(2);
+    expect(idx.indexedFiles()).toEqual(files);
   });
 });

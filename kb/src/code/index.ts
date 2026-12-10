@@ -7,6 +7,7 @@ import type { KbStore } from "../store.ts";
 import { extractFile } from "./extract.ts";
 import { langOf } from "./parse.ts";
 import type { CodeDef, FileExtract } from "./types.ts";
+import { extractorVersion } from "./version.ts";
 
 export type Confidence = "extracted" | "inferred" | "ambiguous";
 
@@ -42,6 +43,8 @@ export interface RefreshResult {
 export interface RefreshOptions {
   extract?: (path: string, src: string) => Promise<FileExtract | null>;
   listFiles?: (root: string) => string[];
+  /** Overrides extractorVersion(); a mismatch with the stored version re-indexes every file. */
+  version?: string;
 }
 
 const MAX_INDEX_BYTES = 1_000_000;
@@ -190,6 +193,7 @@ export class CodeIndex {
     this.db.run(
       "CREATE TABLE IF NOT EXISTS code_calls (path TEXT NOT NULL, line INTEGER NOT NULL, callee TEXT NOT NULL, in_def TEXT)",
     );
+    this.db.run("CREATE TABLE IF NOT EXISTS code_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)");
     this.db.run("CREATE INDEX IF NOT EXISTS idx_code_defs_name ON code_defs(name)");
     this.db.run("CREATE INDEX IF NOT EXISTS idx_code_defs_path ON code_defs(path)");
     this.db.run("CREATE INDEX IF NOT EXISTS idx_code_calls_callee ON code_calls(callee)");
@@ -198,11 +202,33 @@ export class CodeIndex {
     this.db.run("CREATE INDEX IF NOT EXISTS idx_code_imports_path ON code_imports(path)");
   }
 
+  private storedVersion(): string | null {
+    return this.db.query<{ v: string }, []>("SELECT v FROM code_meta WHERE k = 'extractor_version'").get()?.v ?? null;
+  }
+
+  private setStoredVersion(version: string): void {
+    this.db.prepare("INSERT OR REPLACE INTO code_meta (k, v) VALUES ('extractor_version', ?)").run(version);
+  }
+
+  private clearCodeRows(): void {
+    this.db.transaction(() => {
+      this.db.run("DELETE FROM code_calls");
+      this.db.run("DELETE FROM code_imports");
+      this.db.run("DELETE FROM code_defs");
+      this.db.run("DELETE FROM code_files");
+    }).immediate();
+  }
+
   async refresh(opts: RefreshOptions = {}): Promise<RefreshResult> {
     const extract = opts.extract ?? extractFile;
     const listFiles = opts.listFiles ?? listSourceFiles;
+    const version = opts.version ?? extractorVersion();
     const sourceFiles = listFiles(this.root).filter((p) => !isGeneratedPath(p) && langOf(p) !== null);
     const currentSet = new Set(sourceFiles);
+
+    // Extractor/grammar change: drop every indexed row so all files are re-parsed (not a shrink; guard is bypassed by the empty state).
+    const versionChanged = this.storedVersion() !== version;
+    if (versionChanged) this.clearCodeRows();
 
     const prevFiles = new Map<string, PrevFile>();
     for (const row of this.db
@@ -305,6 +331,7 @@ export class CodeIndex {
     }
 
     if (toWrite.length === 0 && gone.length === 0 && metaUpdates.length === 0) {
+      if (versionChanged) this.setStoredVersion(version);
       return { parsed: 0, removed: 0, unchanged, errors };
     }
 
@@ -370,6 +397,8 @@ export class CodeIndex {
           }
         }
       }
+
+      if (versionChanged) this.setStoredVersion(version);
     });
     tx.immediate();
 

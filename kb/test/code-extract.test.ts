@@ -199,3 +199,29 @@ describe("real file", () => {
     expect(x.imports.length).toBeGreaterThan(0);
   });
 });
+
+describe("typescript call shapes", () => {
+  const src = `async function f() {
+  const a = await agyJson<{ files: string[] }>(p, s);
+  const b = await o.fetchIt<T>(x);
+  const c = gen<T>(1);
+  o.method<T>(x);
+  const d = new Foo<T>(x);
+  const e = new Bar(y);
+  fn?.(x);
+  o?.m(1);
+}
+`;
+  test("generic, await-generic, new and optional calls", async () => {
+    const x = (await extractFile("c.ts", src))!;
+    const has = (callee: string, line: number) => expect(x.calls).toContainEqual({ callee, line, inDef: "f" });
+    has("agyJson", 2);
+    has("fetchIt", 3);
+    has("gen", 4);
+    has("method", 5);
+    has("Foo", 6);
+    has("Bar", 7);
+    has("fn", 8);
+    has("m", 9);
+  });
+});
