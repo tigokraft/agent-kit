@@ -18,6 +18,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSyn
 import { dirname, join, posix } from "node:path";
 import { kbHome } from "../store.ts";
 import { getProvider } from "./providers/index.ts";
+import { findBalancedBraceSpans } from "./providers/shared.ts";
 import type { Effort, RunResult } from "./types.ts";
 
 export interface FanoutFile {
@@ -78,7 +79,7 @@ export interface Spec {
   /** Bump when the prompt/schema changes: invalidates the cache. */
   version: string;
   prompt(files: ChunkFile[]): string;
-  /** JSON schema: object with `coverage` (object) and `items` (array, each with sourceFile). */
+  /** JSON schema: object with `coverage` (array of {path, lines}) and `items` (array, each with sourceFile). */
   schema: object;
 }
 
@@ -88,7 +89,14 @@ export function fanoutSchema(itemProps: Record<string, unknown> = {}, extraRequi
     type: "object",
     required: ["coverage", "items"],
     properties: {
-      coverage: { type: "object", additionalProperties: { type: "number" } },
+      coverage: {
+        type: "array",
+        items: {
+          type: "object",
+          required: ["path", "lines"],
+          properties: { path: { type: "string" }, lines: { type: "integer" } },
+        },
+      },
       items: {
         type: "array",
         items: {
@@ -186,7 +194,7 @@ interface Validated {
 function coverageContract(files: ChunkFile[]): string {
   const list = files.map((f) => `- ${f.path} (${f.lines} lines)`).join("\n");
   return [
-    'Return "coverage" as an object whose keys are exactly these paths and whose values are the number of lines you read (the full count if you read the whole file):',
+    'Return "coverage" as an array with one entry {"path": <exactly one of these paths>, "lines": <number of lines you read (the full count if you read the whole file)>} per file:',
     list,
     'Every item in "items" must have "sourceFile" equal to one of these paths.',
   ].join("\n");
@@ -319,6 +327,24 @@ function validate(data: unknown, chunk: FanoutFile[], root: string): Validated |
   return { coverage, items, missingCoverageFiles };
 }
 
+/** Validate structured data; if it fails or covers no chunk file, fall back to JSON objects found in the text. */
+function validateWithFallback(res: RunResult, chunk: FanoutFile[], root: string): Validated | null {
+  const first = validate(res.data, chunk, root);
+  if (first) return first;
+  let best: Validated | null = null;
+  for (const span of findBalancedBraceSpans(res.text ?? "")) {
+    let obj: unknown;
+    try {
+      obj = JSON.parse(span);
+    } catch {
+      continue;
+    }
+    const v = validate(obj, chunk, root);
+    if (v && (!best || v.coverage.size > best.coverage.size)) best = v;
+  }
+  return best;
+}
+
 export async function runFanout(opts: FanoutOpts): Promise<FanoutResult> {
   const { spec, root, chain } = opts;
   if (chain.length === 0) throw new Error("fanout: empty provider chain");
@@ -416,7 +442,7 @@ export async function runFanout(opts: FanoutOpts): Promise<FanoutResult> {
       let st: AttemptInfo["status"] = res.status;
       let error = res.error;
       if (res.status === "ok") {
-        v = validate(res.data, chunk, root);
+        v = validateWithFallback(res, chunk, root);
         if (!v) {
           st = "invalid";
           error = "invalid JSON or missing coverage/items";

@@ -19,7 +19,7 @@ function isValidJson(text: string): boolean {
   }
 }
 
-function findBalancedBraceSpans(text: string): string[] {
+export function findBalancedBraceSpans(text: string): string[] {
   const spans: string[] = [];
   let i = 0;
 

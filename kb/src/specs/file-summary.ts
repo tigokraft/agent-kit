@@ -9,7 +9,7 @@ export const MAX_PROMPT_CHARS_PER_FILE = 12_000;
 
 export const fileSummarySpec: Spec = {
   id: "file-summary",
-  version: "file-summary@1",
+  version: "file-summary@2",
   schema: fanoutSchema({ title: { type: "string" }, body: { type: "string" } }, ["title", "body"]),
   prompt(files) {
     const parts = files.map((f) => `### ${f.path}\n\`\`\`\n${f.content.slice(0, MAX_PROMPT_CHARS_PER_FILE)}\n\`\`\``);
