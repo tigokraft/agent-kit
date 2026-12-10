@@ -33,6 +33,15 @@ export function appendRun(record: RunRecord): void {
   appendFileSync(path, JSON.stringify(record) + "\n");
 }
 
+function finiteNumber(v: unknown): number {
+  if (typeof v === "number") return Number.isFinite(v) ? v : 0;
+  if (typeof v === "string" && v.trim() !== "") {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : 0;
+  }
+  return 0;
+}
+
 /** Read run records from KB_HOME/workers/runs.jsonl, newest first. */
 export function readRuns(limit?: number): RunRecord[] {
   const path = runsPath();
@@ -45,7 +54,15 @@ export function readRuns(limit?: number): RunRecord[] {
     try {
       const parsed: unknown = JSON.parse(trimmed);
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        records.push(parsed as RunRecord);
+        const raw = parsed as Record<string, unknown>;
+        records.push({
+          ...(raw as unknown as RunRecord),
+          durationS: finiteNumber(raw.durationS),
+          tokensIn: finiteNumber(raw.tokensIn),
+          tokensOut: finiteNumber(raw.tokensOut),
+          changedFiles: finiteNumber(raw.changedFiles),
+          fixups: finiteNumber(raw.fixups),
+        });
       }
     } catch {}
   }

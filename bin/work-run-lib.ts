@@ -169,6 +169,11 @@ export function parseWorkArgs(args: string[]): WorkOptions | { error: string } {
   const kind = values.get("kind") ?? mode;
   if (!kind.trim()) return { error: "--kind cannot be empty" };
 
+  const worktree = values.get("worktree");
+  if (infoModes === 0 && mode === "code" && !worktree) {
+    return { error: "code mode needs --worktree NAME" };
+  }
+
   return {
     provider,
     model: values.get("model"),
@@ -176,7 +181,7 @@ export function parseWorkArgs(args: string[]): WorkOptions | { error: string } {
     mode,
     kind,
     dir: values.get("dir"),
-    worktree: values.get("worktree"),
+    worktree,
     continue: values.get("continue"),
     timeout,
     test: values.get("test"),
@@ -208,20 +213,31 @@ export function workConversationLine(id: string, provider: string, worktree?: st
   return `CONVERSATION: ${id}  (follow-up: work-run --provider ${provider} --continue ${id}${wt})`;
 }
 
-function buildPrompt(o: WorkOptions, cwd: string, shellCapable: boolean, brief: string): string {
-  if (o.mode === "extract") return brief;
-  if (o.mode === "review") {
-    let diff: string | null = null;
-    if (!o.noDiff) {
-      diff = git(cwd, "diff", o.base ?? "HEAD").stdout;
-      if (diff.length > MAX_DIFF_CHARS) diff = diff.slice(0, MAX_DIFF_CHARS) + "\n[diff truncated]";
-      if (!diff.trim()) diff = "(no changes)";
-    }
-    return reviewPrompt(brief, diff);
+function readReviewDiff(cwd: string, o: WorkOptions): { diff: string | null } | { error: string } {
+  if (o.noDiff) return { diff: null };
+  const res = git(cwd, "diff", o.base ?? "HEAD");
+  if (res.status !== 0) {
+    const msg = (res.stderr || res.stdout).trim() || `git diff failed (exit ${res.status ?? "unknown"})`;
+    return { error: msg };
   }
+  let diff = res.stdout;
+  if (diff.length > MAX_DIFF_CHARS) diff = diff.slice(0, MAX_DIFF_CHARS) + "\n[diff truncated]";
+  if (!diff.trim()) diff = "(no changes)";
+  return { diff };
+}
+
+function buildPrompt(
+  o: WorkOptions,
+  shellCapable: boolean,
+  brief: string,
+  reviewDiff: string | null,
+  allowed: string[] | undefined,
+): string {
+  if (o.mode === "extract") return brief;
+  if (o.mode === "review") return reviewPrompt(brief, reviewDiff);
   const base = codePrompt(brief);
-  if (shellCapable && o.test) {
-    return `${base}\n\nNote: this worker has allowlisted shell access for testing: ${o.test}`;
+  if (shellCapable && o.test && allowed && allowed.length > 0) {
+    return `${base}\n\nNote: this worker has allowlisted shell access for testing: ${allowed.join(", ")}`;
   }
   return base;
 }
@@ -351,9 +367,9 @@ async function runProbe(o: WorkOptions): Promise<WorkRunOutput> {
           res.data && typeof res.data === "object" && !Array.isArray(res.data)
             ? (res.data as { ok?: unknown }).ok
             : undefined;
-        if (typeof okVal !== "boolean") {
+        if (okVal !== true) {
           status = "failed";
-          error = error || "probe response missing boolean ok";
+          error = error || (okVal === false ? "probe returned ok: false" : "probe response missing ok: true");
         }
       }
       return { res, status, error };
@@ -450,7 +466,19 @@ export async function run(
       cwd = wt.cwd;
     }
 
-    const chain = [o.provider, ...o.fallback.filter((p) => p !== o.provider)];
+    let reviewDiff: string | null = null;
+    if (o.mode === "review") {
+      const diffRes = readReviewDiff(cwd, o);
+      if ("error" in diffRes) return usage(diffRes.error);
+      reviewDiff = diffRes.diff;
+    }
+
+    const testAllow = o.mode === "code" && o.test ? allowFromTest(o.test) : null;
+    const warnLines = (testAllow?.rejected ?? []).map((r) =>
+      r.reason ? `WARN rejected test command: ${r.prefix} (${r.reason})` : `WARN rejected test command: ${r.prefix}`,
+    );
+
+    const chain = [...new Set([o.provider, ...o.fallback])];
     const runs = readRuns();
     const before = o.mode === "code" ? snapshot(cwd) : new Map<string, FileState>();
     const attempts: AttemptInfo[] = [];
@@ -479,14 +507,16 @@ export async function run(
         break;
       }
 
+      lastSkipped = null;
       const provider: Provider = getProvider(providerName);
       const allow =
         o.mode === "code" && provider.capabilities.shell
-          ? o.test
-            ? allowFromTest(o.test)
+          ? testAllow
+            ? testAllow.allowed
             : []
           : undefined;
-      const prompt = buildPrompt(o, cwd, provider.capabilities.shell, brief);
+      const prompt = buildPrompt(o, provider.capabilities.shell, brief, reviewDiff, allow);
+      const isFirstContinue = i === 0 && Boolean(o.continue);
 
       const res = await provider.run({
         prompt,
@@ -495,7 +525,7 @@ export async function run(
         model: i === 0 ? o.model : undefined,
         effort: o.effort,
         timeoutS: o.timeout,
-        resume: i === 0 ? o.continue : undefined,
+        resume: isFirstContinue ? o.continue : undefined,
         ...(allow !== undefined ? { allow } : {}),
       });
 
@@ -515,7 +545,7 @@ export async function run(
         tokensIn: res.tokens.input,
         tokensOut: res.tokens.output,
         changedFiles: changed.length,
-        fixups: o.continue ? 1 : 0,
+        fixups: isFirstContinue ? 1 : 0,
         repo: root,
         ...(note ? { note } : {}),
       });
@@ -535,7 +565,7 @@ export async function run(
         if (attempts.length > 1) {
           lines.push(`FALLBACK: ${attempts.map((a) => `${a.provider} (${a.status})`).join(" -> ")}`);
         }
-        lines.push("");
+        lines.push(...warnLines, "");
         const response = cleanResponse(res.text);
         if (response) lines.push(response);
         else if (res.error) lines.push(res.error);
@@ -555,6 +585,7 @@ export async function run(
         ...(attempts.length > 1
           ? [`FALLBACK: ${attempts.map((a) => `${a.provider} (${a.status})`).join(" -> ")}`]
           : []),
+        ...warnLines,
         "",
         formatSkipMessage(lastSkipped),
       ];
@@ -568,7 +599,7 @@ export async function run(
       if (attempts.length > 1) {
         lines.push(`FALLBACK: ${attempts.map((a) => `${a.provider} (${a.status})`).join(" -> ")}`);
       }
-      lines.push("", formatSkipMessage(lastSkipped));
+      lines.push(...warnLines, "", formatSkipMessage(lastSkipped));
       return { code: 3, stdout: lines.join("\n"), stderr: "" };
     }
 
@@ -582,7 +613,7 @@ export async function run(
     if (attempts.length > 1) {
       lines.push(`FALLBACK: ${attempts.map((a) => `${a.provider} (${a.status})`).join(" -> ")}`);
     }
-    lines.push("", res.error || `${res.provider} ${res.status}`);
+    lines.push(...warnLines, "", res.error || `${res.provider} ${res.status}`);
     const exitCode = res.status === "unavailable" ? 3 : 1;
     return { code: exitCode, stdout: lines.join("\n"), stderr: "" };
   });
