@@ -469,16 +469,17 @@ describe("work-run CLI logic", () => {
     agy.respond(agyOk("See [README.md](file:///tmp/README.md)\n\n" + DONE));
     agy.side(`echo "line" >> README.md\nprintf 'a\\nb\\n' > new.txt`);
 
-    const r = await inRepo(() => run([], "GOAL: edit", env));
+    const r = await inRepo(() => run(["--worktree", "wt-code"], "GOAL: edit", env));
     expect(r.code).toBe(0);
     const lines = r.stdout.split("\n");
     expect(lines[0]).toMatch(
       /^STATUS: ok · code · agy\/gemini-4-hydrogen-medium · \d+s · tokens in 149341 out 35697$/,
     );
     expect(lines[1]).toBe(
-      "CONVERSATION: agy-conv-1  (follow-up: work-run --provider agy --continue agy-conv-1)",
+      "CONVERSATION: agy-conv-1  (follow-up: work-run --provider agy --continue agy-conv-1 --worktree wt-code)",
     );
-    expect(lines[2]).toBe("CHANGED (2):");
+    expect(lines[2]).toBe("WORKTREE: .worktrees/wt-code (branch agy/wt-code)");
+    expect(lines[3]).toBe("CHANGED (2):");
     expect(r.stdout).toContain("new.txt (new, 2 lines)");
     expect(r.stdout).toContain("See README.md");
     expect(r.stdout).not.toContain("file://");
@@ -500,7 +501,7 @@ describe("work-run CLI logic", () => {
 
   test("--continue sets fixups = 1 and --test passes allowlist to shell-capable claude", async () => {
     const r = await inRepo(() =>
-      run(["--provider", "claude", "--continue", "sess-0", "--test", "cd kb && bun test"], "Fix tests", env),
+      run(["--provider", "claude", "--worktree", "wt-cont", "--continue", "sess-0", "--test", "cd kb && bun test"], "Fix tests", env),
     );
     expect(r.code).toBe(0);
     expect(r.stdout).toStartWith("STATUS: ok · code · claude/sonnet ·");
@@ -516,7 +517,7 @@ describe("work-run CLI logic", () => {
     agy.setExit(1);
     claude.side(`echo "fixed" > fallback.txt`);
 
-    const r = await inRepo(() => run(["--fallback", "claude"], "GOAL: fallback", env));
+    const r = await inRepo(() => run(["--worktree", "wt-fb", "--fallback", "claude"], "GOAL: fallback", env));
     expect(r.code).toBe(0);
     expect(r.stdout).toStartWith("STATUS: ok · code · claude/sonnet ·");
     expect(r.stdout).toContain("FALLBACK: agy (quota) -> claude (ok)");
@@ -543,12 +544,12 @@ describe("work-run CLI logic", () => {
       fixups: 0,
     });
 
-    const refused = await inRepo(() => run([], "GOAL: x", env));
+    const refused = await inRepo(() => run(["--worktree", "wt-cool"], "GOAL: x", env));
     expect(refused.code).toBe(3);
     expect(refused.stdout).toContain("cooling down until");
     expect(agy.calls().length).toBe(0);
 
-    const forced = await inRepo(() => run(["--force"], "GOAL: x", env));
+    const forced = await inRepo(() => run(["--worktree", "wt-cool", "--force"], "GOAL: x", env));
     expect(forced.code).toBe(0);
     expect(agy.calls().length).toBe(1);
   });
@@ -566,7 +567,7 @@ describe("work-run CLI logic", () => {
     expect(sug.stdout).toContain("REASON");
     expect(sug.stdout).toContain("agy:gemini-4-hydrogen-medium");
 
-    await inRepo(() => run([], "GOAL: log one", env));
+    await inRepo(() => run(["--worktree", "wt-log"], "GOAL: log one", env));
     const list = await inRepo(() => run(["--runs", "5"], "", env));
     expect(list.code).toBe(0);
     expect(list.stdout).toContain("agy/gemini-4-hydrogen-medium");
@@ -582,7 +583,7 @@ describe("work-run CLI logic", () => {
       usage: { input_tokens: 10, output_tokens: 0 },
     });
 
-    const first = await inRepo(() => run(["--provider", "claude"], "GOAL: edit", env));
+    const first = await inRepo(() => run(["--provider", "claude", "--worktree", "wt-auth"], "GOAL: edit", env));
     expect(first.code).toBe(1);
     expect(claude.calls().length).toBe(1);
     expect(readRuns()[0]).toMatchObject({
@@ -601,14 +602,14 @@ describe("work-run CLI logic", () => {
     expect(sug.stdout).not.toContain("claude:sonnet");
     expect(sug.stdout).toContain("excluded: claude (blocked: Failed to authenticate: OAuth token expired)");
 
-    const refused = await inRepo(() => run(["--provider", "claude"], "GOAL: again", env));
+    const refused = await inRepo(() => run(["--provider", "claude", "--worktree", "wt-auth"], "GOAL: again", env));
     expect(refused.code).toBe(3);
     expect(refused.stdout).toContain("blocked");
     expect(refused.stdout).toContain("Failed to authenticate: OAuth token expired");
     expect(claude.calls().length).toBe(1);
 
     claude.respond(claudeOk());
-    const forced = await inRepo(() => run(["--provider", "claude", "--force"], "GOAL: forced", env));
+    const forced = await inRepo(() => run(["--provider", "claude", "--worktree", "wt-auth", "--force"], "GOAL: forced", env));
     expect(forced.code).toBe(0);
     expect(claude.calls().length).toBe(2);
 
@@ -634,7 +635,7 @@ describe("work-run CLI logic", () => {
     });
     claude.side(`echo "ok" > fb.txt`);
 
-    const r = await inRepo(() => run(["--provider", "agy", "--fallback", "claude"], "GOAL: fallback", env));
+    const r = await inRepo(() => run(["--provider", "agy", "--worktree", "wt-skip", "--fallback", "claude"], "GOAL: fallback", env));
     expect(r.code).toBe(0);
     expect(agy.calls().length).toBe(0);
     expect(claude.calls().length).toBe(1);
@@ -654,7 +655,7 @@ describe("work-run CLI logic", () => {
       fixups: 0,
     });
 
-    const allSkipped = await inRepo(() => run(["--provider", "agy", "--fallback", "claude"], "GOAL: none", env));
+    const allSkipped = await inRepo(() => run(["--provider", "agy", "--worktree", "wt-skip", "--fallback", "claude"], "GOAL: none", env));
     expect(allSkipped.code).toBe(3);
     expect(agy.calls().length).toBe(0);
     expect(claude.calls().length).toBe(1);
@@ -702,7 +703,7 @@ describe("work-run CLI logic", () => {
     });
 
     claude.respond(claudeOk());
-    const afterProbe = await inRepo(() => run(["--provider", "claude"], "GOAL: after probe", isolatedEnv));
+    const afterProbe = await inRepo(() => run(["--provider", "claude", "--worktree", "wt-probe"], "GOAL: after probe", isolatedEnv));
     expect(afterProbe.code).toBe(0);
 
     agy.respond(agyOk('{"ok": true}'));
@@ -747,7 +748,7 @@ describe("work-run executable", () => {
     expect(det.status).toBe(0);
     expect(det.stdout).toContain("agy: available");
 
-    const ok = spawnSync("bun", [script], { cwd: sb.repo, encoding: "utf8", input: "GOAL: x\n", env });
+    const ok = spawnSync("bun", [script, "--worktree", "wt-exec"], { cwd: sb.repo, encoding: "utf8", input: "GOAL: x\n", env });
     expect(ok.status).toBe(0);
     expect(ok.stdout).toStartWith("STATUS: ok · code · agy/gemini-4-hydrogen-medium");
   });
