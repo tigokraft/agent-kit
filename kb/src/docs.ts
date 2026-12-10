@@ -4,7 +4,7 @@ import { existsSync, rmSync } from "node:fs";
 import { basename, join } from "node:path";
 import { listSourceFiles } from "./ops.ts";
 import { type KbStore, kbHome, slug } from "./store.ts";
-import { DOCS_ITEM_TYPES, type DocsItem, docsPassSpec, repoDirs } from "./specs/docs-pass.ts";
+import { DOCS_ITEM_TYPES, type DocsItem, docsPassSpec, repoDirs, repoFiles } from "./specs/docs-pass.ts";
 import { runFanout } from "./workers/fanout.ts";
 import type { Effort } from "./workers/types.ts";
 
@@ -54,6 +54,11 @@ export function docEntryId(item: DocsItem): string {
   return `docs-${item.type}-${slug(item.title).slice(0, 50).replace(/-+$/, "")}-${sha1(item.sourceFile).slice(0, 6)}`;
 }
 
+function docsContext(root: string): [string[], string[]] {
+  const { files, capped } = repoFiles(root);
+  return [capped || files.length === 0 ? repoDirs(root) : [], files];
+}
+
 export async function runDocs(store: KbStore, opts: DocsOptions = {}): Promise<DocsReport> {
   const root = store.root;
   if (!root) throw new Error("docs needs a repo");
@@ -70,7 +75,7 @@ export async function runDocs(store: KbStore, opts: DocsOptions = {}): Promise<D
   };
   if (opts.force) rmSync(join(kbHome(), "cache", "fanout", "docs-pass"), { recursive: true, force: true });
   const res = await runFanout({
-    spec: docsPassSpec(repoDirs(root)),
+    spec: docsPassSpec(...docsContext(root)),
     files,
     root,
     chain,
@@ -114,16 +119,18 @@ export async function runDocs(store: KbStore, opts: DocsOptions = {}): Promise<D
       } else report.droppedPaths.push(`${doc}: ${q}`);
     }
     const partial = st === "partial";
+    const planned = it.status === "planned";
+    const title = planned && !/^planned:/i.test(it.title.trim()) ? `Planned: ${it.title.trim()}` : it.title.trim();
     store.put({
       id,
       type: it.type,
-      title: it.title.trim(),
+      title,
       body: it.body.trim(),
       paths,
-      tags: ["docs-pass", `doc:${doc}`],
+      tags: ["docs-pass", `doc:${doc}`, ...(planned ? ["planned"] : [])],
       author: "docs-pass",
       source: "docs-pass",
-      confidence: partial ? "ambiguous" : it.confidence === "inferred" ? "inferred" : "extracted",
+      confidence: partial ? "ambiguous" : planned || it.confidence === "inferred" ? "inferred" : "extracted",
     });
     report.written.push(id);
   }

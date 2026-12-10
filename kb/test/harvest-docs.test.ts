@@ -196,6 +196,23 @@ describe("kb docs", () => {
     expect(after).toHaveLength(2);
   });
 
+  test("planned items are tagged and prefixed, and the prompt lists repo files", async () => {
+    setItems({
+      "README.md": [item("Future cache", ["src/a.ts"], { status: "planned" }), item("Now", ["src/a.ts"], { status: "current" })],
+    });
+    await runDocs(ctx.store);
+    const es = ctx.store.load() as any[];
+    const pl = es.find((e) => e.title === "Planned: Future cache");
+    expect(pl.tags).toEqual(["docs-pass", "doc:README.md", "planned"]);
+    expect(pl.confidence).toBe("inferred");
+    const now = es.find((e) => e.title === "Now");
+    expect(now.tags).toEqual(["docs-pass", "doc:README.md"]);
+    const prompt = readFileSync(join(agyDir, "prompt.txt"), "utf8");
+    expect(prompt).toContain("Repo files:");
+    expect(prompt).toContain("- src/a.ts");
+    expect(prompt).not.toContain("- node_modules/");
+  });
+
   test("abort writes nothing and reports the run dir", async () => {
     setItems({});
     writeFileSync(join(agyDir, "mode.txt"), "fail");

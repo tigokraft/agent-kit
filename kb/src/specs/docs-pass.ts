@@ -1,4 +1,4 @@
-// Fan-out spec "docs-pass@1": turn doc files (README, docs/, plans, ADRs, SKILL.md, CLAUDE.md ...) into
+// Fan-out spec "docs-pass@2": turn doc files (README, docs/, plans, ADRs, SKILL.md, CLAUDE.md ...) into
 // arch/decision/convention/gotcha items linked to the code paths they describe.
 import { spawnSync } from "node:child_process";
 import { posix } from "node:path";
@@ -14,9 +14,10 @@ export interface DocsItem {
   body: string;
   paths: string[];
   confidence: "extracted" | "inferred";
+  status?: "current" | "planned";
 }
 
-export const DOCS_SPEC_VERSION = "1";
+export const DOCS_SPEC_VERSION = "2";
 
 /** Directories (depth <= 2) of the repo from git ls-files, capped; lets the model name real paths. */
 export function repoDirs(root: string, cap = 80): string[] {
@@ -35,7 +36,22 @@ export function repoDirs(root: string, cap = 80): string[] {
   return sorted.slice(0, cap);
 }
 
-export function docsPassSpec(dirs: string[] = []): Spec {
+const SKIP_DIR_RE = /(^|\/)(node_modules|vendor|dist|build|out|coverage|generated|__generated__|\.next|\.kb|\.git|\.claude|\.worktrees|tests?|__tests__|__snapshots__|fixtures)(\/|$)/;
+const SKIP_FILE_RE =
+  /(\.(test|spec)\.[a-z]+$|\.min\.(js|css)$|\.map$|\.lock$|\.lockb$|\.(png|jpe?g|gif|webp|ico|pdf|zip|gz|tgz|woff2?|ttf|eot|mp[34]|mov|wasm|bin|sqlite|db)$|(^|\/)(package-lock\.json|bun\.lockb?|yarn\.lock|pnpm-lock\.yaml|Cargo\.lock|poetry\.lock|go\.sum)$)/i;
+
+/** Repo files from git ls-files (tests, lockfiles, vendored/generated dirs, binaries skipped), capped; shallow first. */
+export function repoFiles(root: string, cap = 400): { files: string[]; capped: boolean } {
+  const r = spawnSync("git", ["ls-files", "-co", "--exclude-standard"], { cwd: root, encoding: "utf8", maxBuffer: 64 << 20 });
+  if (r.status !== 0) return { files: [], capped: false };
+  const all = r.stdout
+    .split("\n")
+    .filter((f) => f && !SKIP_DIR_RE.test(f) && !SKIP_FILE_RE.test(f))
+    .sort((a, b) => a.split("/").length - b.split("/").length || (a < b ? -1 : 1));
+  return { files: all.slice(0, cap).sort(), capped: all.length > cap };
+}
+
+export function docsPassSpec(dirs: string[] = [], repoFileList: string[] = []): Spec {
   return {
     id: "docs-pass",
     version: DOCS_SPEC_VERSION,
@@ -46,8 +62,9 @@ export function docsPassSpec(dirs: string[] = []): Spec {
         body: { type: "string" },
         paths: { type: "array", items: { type: "string" } },
         confidence: { type: "string", enum: ["extracted", "inferred"] },
+        status: { type: "string", enum: ["current", "planned"] },
       },
-      ["type", "title", "body", "paths", "confidence"],
+      ["type", "title", "body", "paths", "confidence", "status"],
     ),
     prompt(files: ChunkFile[]): string {
       const head = [
@@ -56,14 +73,17 @@ export function docsPassSpec(dirs: string[] = []): Spec {
         '  { "sourceFile": <the doc path>, "type": "arch" | "decision" | "convention" | "gotcha",',
         '    "title": <one line, specific>, "body": <terse bullets, each starting with "- ">,',
         '    "paths": [repo-relative code paths the statement is about],',
-        '    "confidence": "extracted" | "inferred" }',
+        '    "confidence": "extracted" | "inferred", "status": "current" | "planned" }',
+        'status "planned" = the doc (plan, roadmap, proposal, TODO) describes it as future work or not built yet; "current" = it describes how things work now.',
+        'Mark as "planned" anything a plan/roadmap/proposal describes as future or not built; for planned items the title MUST start with "Planned: " and confidence MUST be "inferred".',
         "Types: arch = how the system is structured / how parts interact; decision = a choice and its reason (and rejected options);",
         "convention = a rule to follow when working here; gotcha = a trap, limit or non-obvious behaviour.",
         'confidence "extracted" = stated in the doc; "inferred" = you concluded it from the doc.',
         "Rules: one concept per item; no marketing, no setup tutorials, no restating obvious things; skip files with nothing durable.",
-        'In "paths" put only real files or directories of this repo that the statement is about (use the directory list below); if unsure, leave it empty rather than inventing paths.',
+        'In "paths" put only real files or directories of this repo that the statement is about (use the file and directory lists below; name specific files when you can, directories otherwise); if unsure, leave it empty rather than inventing paths.',
         "Do not include the doc file itself in paths.",
       ];
+      if (repoFileList.length) head.push("", "Repo files:", ...repoFileList.map((f) => `- ${f}`));
       if (dirs.length) head.push("", "Repo directories:", ...dirs.map((d) => `- ${d}/`));
       const docs = files.map((f) => `=== FILE: ${f.path} (${f.lines} lines) ===\n${f.content}`);
       return [...head, "", ...docs].join("\n");
