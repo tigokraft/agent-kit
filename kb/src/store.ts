@@ -261,7 +261,7 @@ export class KbStore {
         }
       }
       // Provenance is kept when the update omits it. A machine rewrite (explicit non-human source) of
-      // title/body without explicit confidence drops the old confidence; human/unset writes keep it.
+      // title/body without explicit confidence drops the old confidence and verified date; human/unset writes keep it.
       const human = !input.source || input.source === "human";
       const changed = !!prev && (prev.body !== input.body || prev.title !== input.title);
       const confidence = input.confidence ?? (changed && !human ? undefined : prev?.confidence);
@@ -277,7 +277,7 @@ export class KbStore {
         body: input.body,
         source: input.source ?? prev?.source,
         confidence,
-        verified: input.verified ?? prev?.verified,
+        verified: input.verified ?? (changed && !human ? undefined : prev?.verified),
       };
       this.save([...entries.filter((e) => e.id !== id), entry]);
       return entry;
