@@ -20,6 +20,23 @@ import { spawnSync } from "node:child_process";
 export const TYPES = ["map", "file", "arch", "decision", "convention", "lesson", "gotcha", "note", "todo"] as const;
 export type EntryType = (typeof TYPES)[number];
 export type Scope = "repo" | "global";
+export const SOURCES = ["agy-summary", "docs-pass", "human", "orchestrator", "comment", "extract"] as const;
+export type EntrySource = (typeof SOURCES)[number];
+export const CONFIDENCES = ["extracted", "inferred", "ambiguous"] as const;
+export type EntryConfidence = (typeof CONFIDENCES)[number];
+
+/** Throws a clear error for unknown provenance values (undefined is fine). */
+export function validateProvenance(p: { source?: unknown; confidence?: unknown; verified?: unknown }): void {
+  if (p.source !== undefined && !(SOURCES as readonly unknown[]).includes(p.source))
+    throw new Error(`invalid source ${JSON.stringify(p.source)} (expected one of: ${SOURCES.join(", ")})`);
+  if (p.confidence !== undefined && !(CONFIDENCES as readonly unknown[]).includes(p.confidence))
+    throw new Error(`invalid confidence ${JSON.stringify(p.confidence)} (expected one of: ${CONFIDENCES.join(", ")})`);
+  if (p.verified !== undefined) {
+    const v = p.verified;
+    if (typeof v !== "string" || !/^\d{4}-\d{2}-\d{2}(T[\d:.]+(Z|[+-]\d{2}:?\d{2})?)?$/.test(v) || Number.isNaN(Date.parse(v)))
+      throw new Error(`invalid verified ${JSON.stringify(v)} (expected an ISO date, e.g. 2026-01-31)`);
+  }
+}
 
 export interface Entry {
   id: string;
@@ -31,6 +48,9 @@ export interface Entry {
   author: string;
   updated: string;
   body: string;
+  source?: EntrySource;
+  confidence?: EntryConfidence;
+  verified?: string;
 }
 
 export interface PutInput {
@@ -41,6 +61,9 @@ export interface PutInput {
   paths?: string[];
   id?: string;
   author?: string;
+  source?: EntrySource;
+  confidence?: EntryConfidence;
+  verified?: string;
 }
 
 export interface StaleProblem {
@@ -116,6 +139,9 @@ export function serialize(e: Entry): string {
   o.author = e.author;
   o.updated = e.updated;
   o.body = e.body;
+  if (e.source) o.source = e.source;
+  if (e.confidence) o.confidence = e.confidence;
+  if (e.verified) o.verified = e.verified;
   return JSON.stringify(o);
 }
 
@@ -220,6 +246,7 @@ export class KbStore {
   }
 
   put(input: PutInput, now: Date = new Date()): Entry {
+    validateProvenance(input);
     return this.withLock(() => {
       const entries = this.load();
       const paths = input.paths?.map((p) => this.normalizePath(p)).filter(Boolean);
@@ -233,6 +260,11 @@ export class KbStore {
           if (h) hashes[p] = h;
         }
       }
+      // Provenance is kept when the update omits it. A machine rewrite (explicit non-human source) of
+      // title/body without explicit confidence drops the old confidence; human/unset writes keep it.
+      const human = !input.source || input.source === "human";
+      const changed = !!prev && (prev.body !== input.body || prev.title !== input.title);
+      const confidence = input.confidence ?? (changed && !human ? undefined : prev?.confidence);
       const entry: Entry = {
         id,
         type: input.type,
@@ -243,6 +275,9 @@ export class KbStore {
         author: input.author || prev?.author || "claude",
         updated: now.toISOString(),
         body: input.body,
+        source: input.source ?? prev?.source,
+        confidence,
+        verified: input.verified ?? prev?.verified,
       };
       this.save([...entries.filter((e) => e.id !== id), entry]);
       return entry;

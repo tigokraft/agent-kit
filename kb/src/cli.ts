@@ -14,7 +14,7 @@ import {
   renderStale,
 } from "./format.ts";
 import { bootstrap, extract, sync, writeMap } from "./ops.ts";
-import { TYPES, openKb, putStore, storesFor, type Entry, type EntryType, type KbStore } from "./store.ts";
+import { TYPES, openKb, putStore, storesFor, type Entry, type EntryType, type KbStore, type PutInput } from "./store.ts";
 
 export const HELP = `kb — AI knowledge base
   kb bootstrap [--force] [--model m] [--concurrency n] [--repo path]   summarize repo files via agy into .kb/
@@ -34,10 +34,10 @@ export const HELP = `kb — AI knowledge base
   kb sync                                                             commit + pull + push ~/.kb/global`;
 
 export const PUT_USAGE =
-  "usage: echo <body> | kb put --type <t> --title <t> [--tags a,b] [--paths x,y] [--id id] [--scope global]";
+  "usage: echo <body> | kb put --type <t> --title <t> [--tags a,b] [--paths x,y] [--id id] [--scope global] [--source s] [--confidence c] [--verified YYYY-MM-DD]";
 
 const VALUE_FLAGS = new Set([
-  "model", "concurrency", "repo", "type", "title", "tags", "paths", "id", "scope", "author", "limit", "path", "depth", "budget",
+  "model", "concurrency", "repo", "type", "title", "tags", "paths", "id", "scope", "author", "source", "confidence", "verified", "limit", "path", "depth", "budget",
 ]);
 
 export interface Parsed {
@@ -153,7 +153,7 @@ export async function run(argv: string[], out: (s: string) => void = console.log
       }
       const scope = str(flags.scope) as "repo" | "global" | undefined;
       const store = putStore(openKb(repo), scope);
-      const e = store.put({ type, title, body, tags: list(flags.tags), paths: list(flags.paths), id: str(flags.id), author: str(flags.author) || "cli" });
+      const e = store.put({ type, title, body, tags: list(flags.tags), paths: list(flags.paths), id: str(flags.id), author: str(flags.author) || "cli", source: str(flags.source) as PutInput["source"], confidence: str(flags.confidence) as PutInput["confidence"], verified: str(flags.verified) });
       out(`saved [${store.scope}] ${e.id}`);
       return 0;
     }

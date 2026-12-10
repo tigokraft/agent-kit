@@ -16,7 +16,7 @@ import {
   renderSection,
   renderStale,
 } from "./format.ts";
-import { TYPES, openKb, putStore, storesFor, type Entry, type KbStore } from "./store.ts";
+import { CONFIDENCES, SOURCES, TYPES, openKb, putStore, storesFor, type Entry, type KbStore } from "./store.ts";
 
 export const INSTRUCTIONS = `Shared knowledge base for this repo (committed in .kb/) and for all repos (global).
 It exists to save tokens: other agents already wrote down what they learned.
@@ -149,6 +149,9 @@ export function createServer(): McpServer {
         paths: z.array(z.string()).optional().describe("Repo-relative files/dirs this is about; enables stale detection."),
         id: z.string().optional().describe("Existing id to update."),
         author: z.string().optional().describe("Who is writing, e.g. claude, coder, agy."),
+        source: z.enum(SOURCES).optional().describe("Provenance: where the entry came from."),
+        confidence: z.enum(CONFIDENCES).optional().describe("extracted (read from code/docs), inferred, or ambiguous."),
+        verified: z.string().optional().describe("ISO date (YYYY-MM-DD) when a human/agent last verified the entry."),
         scope: z.enum(["repo", "global"]).optional().describe("Default repo (global when not in a repo)."),
         repo,
       },
