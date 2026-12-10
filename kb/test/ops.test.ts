@@ -175,6 +175,24 @@ describe("bootstrap / refresh", () => {
     expect(filesToSummarize(store, all, "all")).toEqual(all);
   });
 
+  test("refresh re-queues agy-summary ambiguous entries, not human ones; a full read makes them inferred", async () => {
+    write(join(sb.repo, "a.ts"), "a\n".repeat(20));
+    write(join(sb.repo, "b.ts"), "b\n".repeat(20));
+    commit(sb.repo);
+    const store = new KbStore(join(sb.repo, ".kb"), sb.repo, "repo");
+    store.put({ type: "file", title: "a.ts — a", body: "- a", paths: ["a.ts"], source: "agy-summary", confidence: "ambiguous" });
+    store.put({ type: "file", title: "b.ts — b", body: "- b", paths: ["b.ts"], source: "human", confidence: "ambiguous" });
+    const all = ["a.ts", "b.ts"];
+    expect(filesToSummarize(store, all, "stale")).toEqual(["a.ts"]);
+    expect(filesToSummarize(store, all, "new")).toEqual([]);
+    const res = await bootstrap({ repo: sb.repo, refresh: true, concurrency: 1 });
+    expect(res).toMatchObject({ summarized: 1, partial: 0, unread: [] });
+    expect(entry("file-a-ts").confidence).toBe("inferred");
+    expect(entry("file-a-ts").source).toBe("agy-summary");
+    expect(entry("file-b-ts").body).toBe("- b");
+    expect(entry("file-b-ts").confidence).toBe("ambiguous");
+  });
+
   test("refresh removes file entries whose files are gone", async () => {
     write(join(sb.repo, "keep.ts"), "k");
     commit(sb.repo);

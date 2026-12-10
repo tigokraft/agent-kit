@@ -90,8 +90,14 @@ export function filesToSummarize(store: KbStore, files: string[], mode: "all" | 
   return files.filter((p) => {
     const covering = entries.filter((e) => e.paths?.includes(p));
     if (!covering.length) return true;
-    return mode === "stale" && covering.every((e) => store.staleOf(e).some((s) => s.path === p));
+    if (mode !== "stale") return false;
+    return covering.every((e) => store.staleOf(e).some((s) => s.path === p)) || covering.some(isPartialSummary);
   });
+}
+
+/** A file entry written from a partial read by the summarizer (human-edited entries never match). */
+export function isPartialSummary(e: { source?: string; confidence?: string }): boolean {
+  return e.source === "agy-summary" && e.confidence === "ambiguous";
 }
 
 /** Remove file entries whose files are all gone. */
@@ -129,7 +135,8 @@ export async function bootstrap(opts: BootstrapOptions = {}): Promise<BootstrapR
   }
   const files = listSourceFiles(root);
   const todo = filesToSummarize(store, files, opts.force ? "all" : opts.refresh ? "stale" : "new");
-  log(`${store.name}: ${files.length} files, ${todo.length} to summarize with ${chain.join(",")}`);
+  const partialRetries = opts.refresh && !opts.force ? todo.filter((p) => store.load().some((e) => e.type === "file" && e.paths?.includes(p) && isPartialSummary(e))).length : 0;
+  log(`${store.name}: ${files.length} files, ${todo.length} to summarize${partialRetries ? ` (${partialRetries} partial ${partialRetries === 1 ? "retry" : "retries"})` : ""} with ${chain.join(",")}`);
   const res = await runFanout({
     spec: fileSummarySpec,
     files: todo,
