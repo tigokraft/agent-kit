@@ -26,4 +26,4 @@ test("main spawns the detached extract and logs to ~/.kb/logs/extract.log", asyn
   const log = join(home, "logs/extract.log");
   for (let i = 0; i < 100 && !(await Bun.file(log).exists() && (await Bun.file(log).text()).includes("skip")); i++) await Bun.sleep(100);
   expect(await Bun.file(log).text()).toMatch(/\[kb \d\d:\d\d:\d\d\] skip s\.jsonl: only 1 user turns/);
-});
+}, 15000);
