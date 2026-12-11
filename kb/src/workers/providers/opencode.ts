@@ -1,10 +1,10 @@
 // unverified: written without the binary installed
 // unverified: confirm opencode honours OPENCODE_CONFIG_CONTENT before trusting read-only
 import type { Provider, RunRequest, RunResult } from "../types.ts";
-import { classifyStatus, detectBinary, runWithSchemaEmulation } from "./shared.ts";
+import { CLI_DEFAULT_MODEL, classifyStatus, detectBinary, modelArgs, runWithSchemaEmulation } from "./shared.ts";
 import { DEFAULT_TIMEOUT_S, isEnoent, spawnProcess, workerEnv } from "./spawn.ts";
 
-export const OPENCODE_DEFAULT_MODEL = "anthropic/claude-sonnet-4-20250514";
+export const OPENCODE_DEFAULT_MODEL = CLI_DEFAULT_MODEL;
 
 const OPENCODE_READONLY_CONFIG = JSON.stringify({
   permission: { edit: "deny", bash: "deny", webfetch: "deny" },
@@ -41,7 +41,7 @@ export function buildOpencodeArgs(req: RunRequest, model: string, promptOverride
   if (req.mode === "code") {
     throw new Error("code mode disabled: cannot enforce the command allowlist");
   }
-  return ["run", promptOverride ?? req.prompt, "--format", "json", "--model", model];
+  return ["run", promptOverride ?? req.prompt, "--format", "json", ...modelArgs("--model", model)];
 }
 
 function classifyOpencodeError(msg: string) {

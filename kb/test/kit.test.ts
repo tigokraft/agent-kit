@@ -27,17 +27,25 @@ test("coder agent frontmatter: sonnet, kb tools, no kb_delete", () => {
   for (const s of ["STATUS: done | partial | blocked", "SUMMARY:", "FILES:", "QUESTIONS:", "wip/<step>", "Never guess"]) expect(body).toContain(s);
 });
 
-test("orchestrate skill: v1 frontmatter and the v2 edits plus the wip rule", () => {
+test("orchestrate skill: provider-neutral, contract briefs, commits and wip rule", () => {
   const text = read("skills/orchestrate/SKILL.md");
   const fm = frontmatter(text);
   expect(fm.name).toBe("orchestrate");
   expect(fm.description).toContain("Use when the user types /orchestrate");
-  expect(text).toContain("- At start also call `kb_stale`;");
-  expect(text).toContain("TEST: exact command(s)\nCOMMITS: granular, one line each, repo commit rules, no co-author\nOUT OF SCOPE");
-  expect(text).toMatch(/## 5b\. Commit as work is done[\s\S]*## 6\. Close the loop/);
-  expect(text).toContain("Everything is already committed (section 5b); push only when the user (or a recorded standing approval in the KB) allows it.");
-  expect(text).not.toContain("Commit only if the user asks.");
-  expect(text).toContain("Workers push their commits to a `wip/<step>` branch as they go");
+  expect(fm.description).toContain("single provider");
+  expect(text).toContain("Also call `kb_stale`;");
+  // contract-style brief
+  expect(text).toContain("DO NOT LOAD:");
+  expect(text).toContain("CHECK: how it is verified");
+  expect(text).toContain("COMMITS: repo commit rules, restated");
+  expect(text).toMatch(/### 5b\. Commit as work is done[\s\S]*## 6\. Close the loop/);
+  expect(text).toContain("Everything is already committed (section 5b)");
+  expect(text).toContain("Push verified work to `wip/<step>`");
+  // routing is by capability through work-run, never by vendor
+  expect(text).toContain("work-run --suggest");
+  expect(text).toContain("work-run --detect");
+  expect(text).not.toContain("agy-run");
+  expect(text).not.toMatch(/at least half/i);
   expect(text).not.toContain("Shell cwd");
 });
 

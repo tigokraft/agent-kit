@@ -167,8 +167,6 @@ describe("codex and opencode adapters (hardened)", () => {
         "exec",
         "ex",
         "--json",
-        "--model",
-        "o4-mini",
         "--sandbox",
         "read-only",
         "--ask-for-approval",

@@ -1,8 +1,8 @@
 import type { Provider, RunRequest, RunResult } from "../types.ts";
-import { classifyStatus, detectBinary, runWithSchemaEmulation } from "./shared.ts";
+import { CLI_DEFAULT_MODEL, classifyStatus, detectBinary, modelArgs, runWithSchemaEmulation } from "./shared.ts";
 import { DEFAULT_TIMEOUT_S, isEnoent, spawnProcess } from "./spawn.ts";
 
-export const GEMINI_DEFAULT_MODEL = "gemini-2.5-pro";
+export const GEMINI_DEFAULT_MODEL = CLI_DEFAULT_MODEL;
 
 interface GeminiModelStats {
   tokens?: {
@@ -59,8 +59,7 @@ export function buildGeminiArgs(req: RunRequest, model: string, promptOverride?:
     promptOverride ?? req.prompt,
     "-o",
     "json",
-    "-m",
-    model,
+    ...modelArgs("-m", model),
     "--skip-trust",
     "--approval-mode",
     approvalMode,

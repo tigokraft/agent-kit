@@ -21,7 +21,7 @@ import { TYPES, openKb, putStore, storesFor, type Entry, type EntryType, type Kb
 
 export const HELP = `kb — AI knowledge base
   kb bootstrap [--force] [--providers a,b] [--model m] [--effort e] [--concurrency n] [--repo path]
-                                                                      summarize repo files (fan-out, default provider agy) into .kb/
+                                                                      summarize repo files (fan-out; provider: --providers, worker config, else first installed CLI) into .kb/
   kb refresh                                                          same, only new/stale files (refreshes the code index first)
   kb map                                                              rebuild the repo overview entry
   kb extract <transcript.jsonl> [--force] [--providers a,b]           pull lessons/decisions from a Claude session

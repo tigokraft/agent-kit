@@ -3,7 +3,8 @@ import type { Provider, RunRequest, RunResult } from "../types.ts";
 import { classifyStatus, detectBinary, runWithSchemaEmulation } from "./shared.ts";
 import { DEFAULT_TIMEOUT_S, isEnoent, spawnProcess } from "./spawn.ts";
 
-export const COPILOT_DEFAULT_MODEL = "gpt-5.6-sol";
+/** Copilot picks the model itself; a pinned name goes stale (and the account default may be unavailable). */
+export const COPILOT_DEFAULT_MODEL = "auto";
 
 interface CopilotEvent {
   type?: unknown;

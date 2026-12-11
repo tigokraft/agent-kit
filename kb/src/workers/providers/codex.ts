@@ -1,9 +1,9 @@
 // unverified: written without the binary installed; confirm codex --sandbox read-only and --ask-for-approval never
 import type { Provider, RunRequest, RunResult } from "../types.ts";
-import { classifyStatus, detectBinary, runWithSchemaEmulation } from "./shared.ts";
+import { CLI_DEFAULT_MODEL, classifyStatus, detectBinary, modelArgs, runWithSchemaEmulation } from "./shared.ts";
 import { DEFAULT_TIMEOUT_S, isEnoent, spawnProcess } from "./spawn.ts";
 
-export const CODEX_DEFAULT_MODEL = "o4-mini";
+export const CODEX_DEFAULT_MODEL = CLI_DEFAULT_MODEL;
 
 interface CodexItem {
   type?: unknown;
@@ -41,8 +41,7 @@ export function buildCodexArgs(req: RunRequest, model: string, promptOverride?: 
     "exec",
     promptOverride ?? req.prompt,
     "--json",
-    "--model",
-    model,
+    ...modelArgs("--model", model),
     "--sandbox",
     "read-only",
     "--ask-for-approval",

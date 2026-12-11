@@ -626,7 +626,7 @@ describe("providers", () => {
         "json",
         "-s",
         "--model",
-        "gpt-5.6-sol",
+        "auto",
         "--deny-tool",
         "shell",
         "--deny-tool",
@@ -765,8 +765,6 @@ describe("providers", () => {
         "ex",
         "-o",
         "json",
-        "-m",
-        "gemini-2.5-pro",
         "--skip-trust",
         "--approval-mode",
         "plan",
@@ -838,7 +836,7 @@ describe("providers", () => {
 
       await codexProvider.run({ prompt: "ex", mode: "extract", cwd: dir });
       const calls = codex.calls();
-      expect(calls[0]).toEqual(["exec", "ex", "--json", "--model", "o4-mini", "--sandbox", "read-only", "--ask-for-approval", "never"]);
+      expect(calls[0]).toEqual(["exec", "ex", "--json", "--sandbox", "read-only", "--ask-for-approval", "never"]);
 
       codex.respond(jsonl({ type: "error", message: "Model is not available" }));
       expect((await codexProvider.run({ prompt: "p", mode: "review", cwd: dir })).status).toBe("unavailable");

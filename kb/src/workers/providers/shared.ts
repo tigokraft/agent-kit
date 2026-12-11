@@ -2,6 +2,14 @@ import { tmpdir } from "node:os";
 import type { RunRequest, RunResult, RunStatus } from "../types.ts";
 import { spawnProcess } from "./spawn.ts";
 
+/** Model label meaning "let the CLI use its own configured default": no --model flag is passed. */
+export const CLI_DEFAULT_MODEL = "default";
+
+/** `--model m` unless the CLI default was asked for. */
+export function modelArgs(flag: string, model: string): string[] {
+  return model === CLI_DEFAULT_MODEL ? [] : [flag, model];
+}
+
 export async function detectBinary(bin: string): Promise<{ available: boolean; version?: string }> {
   const res = await spawnProcess([bin, "--version"], { cwd: tmpdir(), timeoutS: 10 });
   if (res.spawnError || res.timedOut || res.code !== 0) return { available: false };
