@@ -88,6 +88,9 @@ if has claude; then
   add_hook PostToolUse "Skill" hooks/orchestrate-guard.ts
   # PreToolUse needs its own entry; add_hook dedupes by script name per event, so this is safe to re-run.
   add_hook PreToolUse "Edit|Write|MultiEdit|NotebookEdit|Bash" hooks/orchestrate-guard.ts
+  # Soft steering: outline of an indexed file before it is read whole. Never blocks; "compact" clears what was shown.
+  add_hook PreToolUse "Read|Grep|Bash" hooks/kb-steer.ts
+  add_hook SessionStart "compact" hooks/kb-steer.ts
 
   echo "• skills + agents → ~/.claude (symlinks)"
   mkdir -p "$HOME/.claude/skills" "$HOME/.claude/agents"
@@ -102,21 +105,23 @@ if has gemini || has codex || has copilot || has opencode; then
   ln -sfn "$KIT/skills/orchestrate" "$HOME/.agents/skills/orchestrate"
 fi
 
-# kb_rules <file> <author>: append the KB usage rules once, between markers.
+# kb_rules <file> <author>: write the KB usage rules between markers; an older block is replaced, text around it is kept.
 kb_rules() {
   mkdir -p "$(dirname "$1")"
   touch "$1"
-  if ! grep -q "agent-kit:kb" "$1"; then
-    cat >> "$1" <<RULES
+  if grep -q "agent-kit:kb" "$1"; then
+    awk '/<!-- agent-kit:kb -->/{skip=1} !skip{print} /<!-- \/agent-kit:kb -->/{skip=0}' "$1" > "$1.tmp" && mv "$1.tmp" "$1"
+  fi
+  cat >> "$1" <<RULES
 <!-- agent-kit:kb -->
 ## Knowledge base (kb MCP server)
 Every repo has a shared AI knowledge base (.kb/, plus a global one). It exists to save tokens.
 - Starting work in a repo: call kb_map once. Before reading or grepping files: kb_search (path= for a file/dir).
+- Before reading a source file: call kb_outline (or kb_def / kb_callers for a symbol), then read only the line ranges needed. When you write a brief for another agent, copy this rule into it.
 - STALE entries: verify against the file, then kb_put the correction.
 - After learning anything non-obvious (fix, trap, decision, convention): kb_put it with author "$2". Terse bullets, link paths.
 <!-- /agent-kit:kb -->
 RULES
-  fi
 }
 echo "• KB rules in each CLI's global instructions"
 if has agy;      then kb_rules "$HOME/.gemini/GEMINI.md" agy; fi

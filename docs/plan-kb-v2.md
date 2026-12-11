@@ -1,6 +1,6 @@
 # Plan: KB v2 — code index, multi-provider workers, steering
 
-Status: planned 2026-12-09. Not started. Decisions are recorded in the KB (`kb_search type=decision tags=kb-v2`).
+Status: planned 2026-12-09. Phases 0-4 done (4a steering hook 2026-12-11, 4b rules in skill, coder agent, installer and KB rules); 5 (`kb_feedback`) and 6 (benchmark) open. Decisions are recorded in the KB (`kb_search type=decision tags=kb-v2`).
 
 ## Why
 

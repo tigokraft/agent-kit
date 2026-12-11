@@ -21,9 +21,10 @@ test("coder agent frontmatter: sonnet, kb tools, no kb_delete", () => {
   const fm = frontmatter(read("agents/coder.md"));
   expect(fm.name).toBe("coder");
   expect(fm.model).toBe("sonnet");
-  expect(fm.tools).toBe("Read, Edit, Write, MultiEdit, Bash, Grep, Glob, mcp__kb__kb_map, mcp__kb__kb_search, mcp__kb__kb_get, mcp__kb__kb_put");
+  expect(fm.tools).toBe("Read, Edit, Write, MultiEdit, Bash, Grep, Glob, mcp__kb__kb_map, mcp__kb__kb_search, mcp__kb__kb_get, mcp__kb__kb_put, mcp__kb__kb_outline, mcp__kb__kb_def, mcp__kb__kb_callers");
   expect(fm.description).toStartWith("Implementation-only worker for the orchestrator.");
   const body = read("agents/coder.md");
+  expect(body).toContain("kb_outline");
   for (const s of ["STATUS: done | partial | blocked", "SUMMARY:", "FILES:", "QUESTIONS:", "wip/<step>", "Never guess"]) expect(body).toContain(s);
 });
 
@@ -53,4 +54,11 @@ test("orchestrate-off skill is user-only", () => {
   const fm = frontmatter(read("skills/orchestrate-off/SKILL.md"));
   expect(fm.name).toBe("orchestrate-off");
   expect(fm["disable-model-invocation"]).toBe("true");
+});
+
+test("installer wires the steering hook on Read|Grep|Bash and SessionStart compact", () => {
+  const sh = read("install.sh");
+  expect(sh).toContain('add_hook PreToolUse "Read|Grep|Bash" hooks/kb-steer.ts');
+  expect(sh).toContain('add_hook SessionStart "compact" hooks/kb-steer.ts');
+  expect(sh).toContain("kb_outline");
 });

@@ -6,6 +6,7 @@ Agent tooling that works with any coding-agent CLI you have (Claude Code, Antigr
 | --- | --- |
 | `kb/` | Shared AI knowledge base: MCP server (`kb`), `kb` CLI, SessionEnd extraction hook. Saves tokens: agents search the KB before reading files. |
 | `bin/work-run.ts` | Runs a brief through any worker provider and prints a compact report (`work-run`). `agy-run` is the older agy-only runner. |
+| `hooks/kb-steer.ts` | Claude Code hook that injects a file's outline (from the code index) before it is read whole. Soft: never blocks. |
 | `hooks/orchestrate-guard.ts` | Claude Code hook that keeps the main session from editing files while orchestrator mode is on. |
 | `skills/orchestrate`, `skills/orchestrate-off` | The orchestrator workflow and its user-only off switch. |
 | `agents/coder.md` | Claude Code only: Sonnet subagent, an optional extra delivery path next to `work-run`. |
@@ -86,6 +87,8 @@ kb section <heading> [--budget n] [--repo path]                     markdown sec
 kb code-stats [--repo path]                                         refresh code index and print stats
 kb sync                                                             commit + pull + push ~/.kb/global
 ```
+
+**Steering hook** (`hooks/kb-steer.ts`, Claude Code only): on `Read`, `Grep` of a file, and simple `Bash` readers (`cat`, `head`, `tail`, `grep`, `rg`, `sed -n`, no pipes), when the target is a source file of 3 KB or more that is in an existing code index and was not shown yet, it injects the outline (about 1200 tokens) and the file's KB note as `additionalContext` and says to read only the line ranges needed. Ranged reads, small files, non-indexed files and repos without `.kb/index.db` are left alone (the hook never builds an index). Cap: 5 injections per session and agent (subagents count separately), reset on `SessionStart` `compact`; it fails open after 2 s. State: `~/.kb/state/steer/<session_id>.json`.
 
 The SessionEnd hook runs `kb extract <transcript>` detached; progress goes to `~/.kb/logs/extract.log`, processed transcripts to `~/.kb/state/extracted.json`.
 
