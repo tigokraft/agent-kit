@@ -14,7 +14,7 @@ Why: the orchestrator's context is the expensive resource. Workers do the readin
 
 - Run `work-run --detect` once at the start. It lists every installed CLI with its health and capabilities (`edits`, `shell`, `resume`, `schema`) and ends with the default provider.
 - The user's provider set comes from `~/.kb/workers/config.json` (`enabled`, `default`, `fallback`; repo override `.kb/workers-config.json`) or, without config, from what is installed. One provider is a normal setup: use it for everything, with no special mode.
-- Never name a provider in a brief or a plan unless the user asked for it. Pick per slice with `work-run --suggest KIND [--mode code|review|extract]`: ranked by priority, cost, recent success rate and speed; `[CAPS]` shows what each can do. Take the top entry unless you have a reason; tell the user when you override it.
+- Never name a provider in a brief or a plan unless the user asked for it. Pick per slice with `work-run --suggest KIND [--mode code|review|extract]`: ranked by priority, cost, recent success rate and speed; `[CAPS]` shows what each can do and `FLAGS` the exact `--provider`/`--model`/`--effort` to pass. Take the top entry unless you have a reason; tell the user when you override it.
 - Kinds: `extract summarize code test review docs chore debug merge`.
 - Nothing is installed or `--detect` shows no usable worker: stop and tell the user (`work-run --probe PROVIDER` checks a CLI for real).
 - If the host has native subagents (Claude Code: the `coder` agent), they are a second delivery path with the same briefs; the portable path is always `work-run`.
