@@ -46,9 +46,9 @@ export function setOn(sessionId: string | undefined, on: boolean, dir: string = 
 }
 
 export const DENY_EDIT =
-  "Orchestrator mode is on: the main session does not edit files. Delegate the change to agy (agy-run) or a `coder` subagent. Only the user can turn this off with /orchestrate-off.";
+  "Orchestrator mode is on: the main session does not edit files. Delegate the change with `work-run` (pick the provider with `work-run --suggest KIND`) or a worker subagent. Only the user can turn this off with /orchestrate-off.";
 export const DENY_SHELL =
-  "Orchestrator mode is on: shell writes to project files are not allowed in the main session (writes under /tmp, $TMPDIR and the session scratchpad are fine). Delegate the change to agy (agy-run) or a `coder` subagent. Only the user can turn this off with /orchestrate-off.";
+  "Orchestrator mode is on: shell writes to project files are not allowed in the main session (writes under /tmp, $TMPDIR and the session scratchpad are fine). Delegate the change with `work-run` (pick the provider with `work-run --suggest KIND`) or a worker subagent. Only the user can turn this off with /orchestrate-off.";
 
 // ---- shell write detection ---------------------------------------------------------------------
 

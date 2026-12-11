@@ -279,6 +279,13 @@ function collapseSpaces(text: string): string {
   return text.replace(/\s+/g, " ").trim();
 }
 
+/** "edits shell resume" style label from the adapter's declared capabilities. */
+function capsLabel(provider: string): string {
+  const c = getProvider(provider).capabilities;
+  const on = (["edits", "shell", "resume", "schema"] as const).filter((k) => c[k]);
+  return on.length ? on.join(" ") : "read-only";
+}
+
 function formatHealthLabel(h: ProviderHealth): string {
   if (h.state === "cooling") return h.until ? `cooling until ${h.until}` : "cooling";
   if (h.state === "blocked") return h.reason ? `blocked (${collapseSpaces(h.reason)})` : "blocked";
@@ -298,8 +305,15 @@ async function runDetect(o: WorkOptions): Promise<WorkRunOutput> {
       ? ids.length ? ids.join(", ") : "none"
       : `none (catalog: ${ids.length ? ids.join(", ") : "none"})`;
     const health = formatHealthLabel(healthOf(d.name, runs, now));
-    return `${d.name}: ${status} · enables: ${enabled} · health: ${health}`;
+    return `${d.name}: ${status} · enables: ${enabled} · health: ${health} · caps: ${capsLabel(d.name)}`;
   });
+  let chosen: string;
+  try {
+    chosen = defaultProvider(repoRoot);
+  } catch {
+    chosen = "none (install a CLI or set one in $KB_HOME/workers/config.json)";
+  }
+  lines.push(`default provider: ${chosen}`);
   return { code: 0, stdout: lines.join("\n"), stderr: warnings.join("\n") };
 }
 
@@ -327,8 +341,8 @@ async function runSuggest(o: WorkOptions): Promise<WorkRunOutput> {
   }
   const idWidth = Math.max(2, ...ranked.map((r) => r.entry.id.length));
   const lines = [
-    `${"ID".padEnd(idWidth)}  SCORE  REASON`,
-    ...ranked.map((r) => `${r.entry.id.padEnd(idWidth)}  ${String(r.score).padStart(5)}  ${r.reason}`),
+    `${"ID".padEnd(idWidth)}  SCORE  REASON  [CAPS]`,
+    ...ranked.map((r) => `${r.entry.id.padEnd(idWidth)}  ${String(r.score).padStart(5)}  ${r.reason}  [${capsLabel(r.entry.provider)}]`),
     ...(excludedLine ? [excludedLine] : []),
   ];
   return { code: 0, stdout: lines.join("\n"), stderr: warnings.join("\n") };
