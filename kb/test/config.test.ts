@@ -141,3 +141,26 @@ describe("cool-down", () => {
     expect(healthOf("copilot", [quota, ok], now).state).toBe("ok");
   });
 });
+
+describe("copilot tool errors", () => {
+  test("a failed tool call does not fail the run when the agent still answers", async () => {
+    const { copilotProvider } = await import("../src/workers/providers/copilot.ts");
+    const stream = [
+      { type: "session.start", data: { sessionId: "s1" } },
+      { type: "tool.execution_complete", data: { success: false, error: { message: "Path does not exist" } } },
+      { type: "assistant.message", data: { content: "final answer" } },
+      { type: "result", sessionId: "s1", exitCode: 0 },
+    ]
+      .map((e) => JSON.stringify(e))
+      .join("\n");
+    const bin = join(sb.home, "bin", "copilot");
+    const resp = join(sb.home, "resp.jsonl");
+    write(resp, stream + "\n");
+    write(bin, `#!/bin/sh\nif [ "$1" = "--version" ]; then echo 1.0; exit 0; fi\ncat "${resp}"\n`);
+    chmodSync(bin, 0o755);
+    process.env.COPILOT_BIN = bin;
+    const r = await copilotProvider.run({ prompt: "p", mode: "review", cwd: sb.repo });
+    expect(r.status).toBe("ok");
+    expect(r.text).toBe("final answer");
+  });
+});

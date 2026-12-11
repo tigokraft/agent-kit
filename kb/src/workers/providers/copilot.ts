@@ -193,6 +193,9 @@ async function runCopilotOnce(
       lastAssistantText = contentText;
     }
 
+    // A failed tool call (bad path, denied tool) is the agent's to recover from; only session-level errors fail the run.
+    if (typeof ev.type === "string" && ev.type.startsWith("tool.")) continue;
+
     const evErr = extractErrorText(ev.error);
     const dataErr = extractErrorText(evData?.error);
     const hasFailedExit = typeof ev.exitCode === "number" && ev.exitCode !== 0;
