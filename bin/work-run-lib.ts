@@ -16,6 +16,7 @@ import {
   cleanResponse,
   codePrompt,
   ensureWorktree,
+  worktreeBranch,
   git,
   reviewPrompt,
   snapshot,
@@ -472,7 +473,7 @@ export async function run(
 
     let cwd = root;
     if (o.worktree) {
-      const wt = ensureWorktree(root, o.worktree);
+      const wt = ensureWorktree(root, o.worktree, "work");
       if ("error" in wt) return usage(wt.error);
       cwd = wt.cwd;
     }
@@ -571,7 +572,7 @@ export async function run(
           workStatusLine("ok", o.mode, res.provider, res.model, Math.round(res.durationS), res.tokens),
         ];
         if (res.conversationId) lines.push(workConversationLine(res.conversationId, res.provider, o.worktree));
-        if (o.worktree) lines.push(`WORKTREE: .worktrees/${o.worktree} (branch agy/${o.worktree})`);
+        if (o.worktree) lines.push(`WORKTREE: .worktrees/${o.worktree} (branch ${worktreeBranch(cwd, `work/${o.worktree}`)})`);
         if (o.mode === "code") lines.push(changedReport(cwd, changed, after));
         if (attempts.length > 1) {
           lines.push(`FALLBACK: ${attempts.map((a) => `${a.provider} (${a.status})`).join(" -> ")}`);
@@ -619,7 +620,7 @@ export async function run(
       workStatusLine(res.status, o.mode, res.provider, res.model, Math.round(res.durationS), res.tokens),
     ];
     if (res.conversationId) lines.push(workConversationLine(res.conversationId, res.provider, o.worktree));
-    if (o.worktree) lines.push(`WORKTREE: .worktrees/${o.worktree} (branch agy/${o.worktree})`);
+    if (o.worktree) lines.push(`WORKTREE: .worktrees/${o.worktree} (branch ${worktreeBranch(cwd, `work/${o.worktree}`)})`);
     if (o.mode === "code" && lastChanged.length > 0) lines.push(changedReport(cwd, lastChanged, lastAfter));
     if (attempts.length > 1) {
       lines.push(`FALLBACK: ${attempts.map((a) => `${a.provider} (${a.status})`).join(" -> ")}`);

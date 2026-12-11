@@ -149,8 +149,8 @@ export function changedReport(cwd: string, files: string[], after: Map<string, F
 
 const WORKTREE_NAME_RE = /^[a-z0-9][a-z0-9._-]{0,62}$/;
 
-/** Create (or reuse) <root>/.worktrees/<name> on branch agy/<name>. Returns the directory or an error. */
-export function ensureWorktree(root: string, name: string): { cwd: string } | { error: string } {
+/** Create (or reuse) <root>/.worktrees/<name> on branch <prefix>/<name> (prefix "agy" for agy-run, "work" for work-run). */
+export function ensureWorktree(root: string, name: string, prefix = "agy"): { cwd: string } | { error: string } {
   if (!WORKTREE_NAME_RE.test(name) || name.includes("..")) {
     return { error: `invalid worktree name "${name}"` };
   }
@@ -159,10 +159,17 @@ export function ensureWorktree(root: string, name: string): { cwd: string } | { 
   const exclude = join(git(root, "rev-parse", "--git-common-dir").stdout.trim(), "info", "exclude");
   const abs = exclude.startsWith("/") ? exclude : join(root, exclude);
   if (!readFileSync(abs, { encoding: "utf8", flag: "a+" }).includes(".worktrees/")) appendFileSync(abs, "\n.worktrees/\n");
-  let r = git(root, "worktree", "add", "-q", "-b", `agy/${name}`, cwd);
-  if (r.status !== 0 && /already exists/.test(r.stderr)) r = git(root, "worktree", "add", "-q", cwd, `agy/${name}`);
+  let r = git(root, "worktree", "add", "-q", "-b", `${prefix}/${name}`, cwd);
+  if (r.status !== 0 && /already exists/.test(r.stderr)) r = git(root, "worktree", "add", "-q", cwd, `${prefix}/${name}`);
   if (r.status !== 0) return { error: `worktree failed: ${r.stderr}` };
   return { cwd };
+}
+
+/** Branch checked out in a worktree directory (what the report prints), or `fallback` when git cannot say. */
+export function worktreeBranch(cwd: string, fallback: string): string {
+  const r = git(cwd, "rev-parse", "--abbrev-ref", "HEAD");
+  const b = r.status === 0 ? r.stdout.trim() : "";
+  return b && b !== "HEAD" ? b : fallback;
 }
 
 // ---- agy ---------------------------------------------------------------------------------------

@@ -478,7 +478,7 @@ describe("work-run CLI logic", () => {
     expect(lines[1]).toBe(
       "CONVERSATION: agy-conv-1  (follow-up: work-run --provider agy --continue agy-conv-1 --worktree wt-code)",
     );
-    expect(lines[2]).toBe("WORKTREE: .worktrees/wt-code (branch agy/wt-code)");
+    expect(lines[2]).toBe("WORKTREE: .worktrees/wt-code (branch work/wt-code)");
     expect(lines[3]).toBe("CHANGED (2):");
     expect(r.stdout).toContain("new.txt (new, 2 lines)");
     expect(r.stdout).toContain("See README.md");
