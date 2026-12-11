@@ -147,7 +147,7 @@ export function changedReport(cwd: string, files: string[], after: Map<string, F
   return lines.join("\n");
 }
 
-const WORKTREE_NAME_RE = /^[a-z0-9][a-z0-9._-]{0,62}$/;
+export const WORKTREE_NAME_RE = /^[a-z0-9][a-z0-9._-]{0,62}$/;
 
 /** Create (or reuse) <root>/.worktrees/<name> on branch <prefix>/<name> (prefix "agy" for agy-run, "work" for work-run). */
 export function ensureWorktree(root: string, name: string, prefix = "agy"): { cwd: string } | { error: string } {

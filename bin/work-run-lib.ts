@@ -1,5 +1,7 @@
 // work-run internals: argument parsing, catalog/suggest/runs subcommands, provider dispatch, cool-down and fallback.
 // Kept separate from work-run.ts so tests can drive it without a TTY.
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { resolveRepoRoot } from "../kb/src/store.ts";
 import { allowFromTest } from "../kb/src/workers/allowlist.ts";
 import { loadCatalog } from "../kb/src/workers/catalog.ts";
@@ -15,6 +17,7 @@ import {
   changedReport,
   cleanResponse,
   codePrompt,
+  WORKTREE_NAME_RE,
   ensureWorktree,
   worktreeBranch,
   git,
@@ -37,6 +40,8 @@ export interface WorkOptions {
   kind: string;
   dir?: string;
   worktree?: string;
+  /** Save the brief and the report under <repo>/.orchestrate/<step>/ so any session or provider can resume. */
+  step?: string;
   continue?: string;
   timeout: number;
   test?: string;
@@ -70,6 +75,7 @@ const VALUE_FLAGS = new Set([
   "fallback",
   "base",
   "suggest",
+  "step",
 ]);
 const BOOL_FLAGS = new Set(["force", "no-diff", "detect"]);
 
@@ -172,6 +178,11 @@ export function parseWorkArgs(args: string[]): WorkOptions | { error: string } {
   const kind = values.get("kind") ?? mode;
   if (!kind.trim()) return { error: "--kind cannot be empty" };
 
+  const step = values.get("step");
+  if (step !== undefined && (!WORKTREE_NAME_RE.test(step) || step.includes(".."))) {
+    return { error: `invalid --step name "${step}"` };
+  }
+
   const worktree = values.get("worktree");
   if (infoModes === 0 && mode === "code" && !worktree) {
     return { error: "code mode needs --worktree NAME" };
@@ -185,6 +196,7 @@ export function parseWorkArgs(args: string[]): WorkOptions | { error: string } {
     kind,
     dir: values.get("dir"),
     worktree,
+    step,
     continue: values.get("continue"),
     timeout,
     test: values.get("test"),
@@ -441,11 +453,43 @@ function formatSkipMessage(skip: SkippedProvider): string {
   return `provider "${skip.provider}" is blocked${reason} (pass --force to override, or --probe ${skip.provider})`;
 }
 
+/** Step files live in <repo>/.orchestrate/<step>/ (brief.md, report.md); git-ignored through .git/info/exclude. */
+function saveStep(o: WorkOptions, brief: string, out: WorkRunOutput): void {
+  const root = git(o.dir ?? process.cwd(), "rev-parse", "--show-toplevel").stdout.trim();
+  if (!root || !o.step) return;
+  const dir = join(root, ".orchestrate", o.step);
+  mkdirSync(dir, { recursive: true });
+  const common = git(root, "rev-parse", "--git-common-dir").stdout.trim();
+  const exclude = join(common.startsWith("/") ? common : join(root, common), "info", "exclude");
+  mkdirSync(join(exclude, ".."), { recursive: true });
+  if (!readFileSync(exclude, { encoding: "utf8", flag: "a+" }).includes(".orchestrate/")) appendFileSync(exclude, "\n.orchestrate/\n");
+  writeFileSync(join(dir, "brief.md"), brief.endsWith("\n") ? brief : brief + "\n");
+  const body = [`# step ${o.step}: exit ${out.code}`, "", out.stdout, out.stderr ? `\nstderr: ${out.stderr}` : ""].join("\n");
+  writeFileSync(join(dir, "report.md"), body.trimEnd() + "\n");
+}
+
 /** Execute work-run CLI flow, returning exit code (0 ok, 1 failed, 2 usage, 3 cooling down, blocked, or unavailable) and output. */
 export async function run(
   args: string[],
   brief: string,
   env: Record<string, string | undefined> = process.env,
+): Promise<WorkRunOutput> {
+  const out = await runInner(args, brief, env);
+  const o = parseWorkArgs(args);
+  if (!("error" in o) && o.step && brief && out.code !== 2) {
+    try {
+      saveStep(o, brief, out);
+    } catch (e) {
+      return { ...out, stderr: [out.stderr, `work-run: could not save step files: ${(e as Error).message}`].filter(Boolean).join("\n") };
+    }
+  }
+  return out;
+}
+
+async function runInner(
+  args: string[],
+  brief: string,
+  env: Record<string, string | undefined>,
 ): Promise<WorkRunOutput> {
   return withEnv(env, async () => {
     const usage = (m: string): WorkRunOutput => ({ code: 2, stdout: "", stderr: `work-run: ${m}` });

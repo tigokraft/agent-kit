@@ -465,6 +465,25 @@ describe("work-run CLI logic", () => {
     }
   };
 
+  test("--step saves brief.md and report.md under .orchestrate/<step> and git-ignores them", async () => {
+    agy.respond(agyOk(DONE));
+    const r = await inRepo(() => run(["--worktree", "wt-step", "--step", "s1"], "GOAL: keep me", env));
+    expect(r.code).toBe(0);
+    const dir = join(sb.repo, ".orchestrate", "s1");
+    expect(readFileSync(join(dir, "brief.md"), "utf8")).toBe("GOAL: keep me\n");
+    const report = readFileSync(join(dir, "report.md"), "utf8");
+    expect(report).toContain("# step s1: exit 0");
+    expect(report).toContain("CONVERSATION: agy-conv-1");
+    const status = spawnSync("git", ["status", "--porcelain"], { cwd: sb.repo, encoding: "utf8" }).stdout;
+    expect(status).not.toContain(".orchestrate");
+  });
+
+  test("--step rejects a path-like name", async () => {
+    const r = await inRepo(() => run(["--worktree", "w", "--step", "../x"], "GOAL: x", env));
+    expect(r.code).toBe(2);
+    expect(r.stderr).toContain("invalid --step");
+  });
+
   test("code run prints STATUS with provider/model, CHANGED, cleaned response, and logs RunRecord", async () => {
     agy.respond(agyOk("See [README.md](file:///tmp/README.md)\n\n" + DONE));
     agy.side(`echo "line" >> README.md\nprintf 'a\\nb\\n' > new.txt`);
