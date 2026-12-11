@@ -3,6 +3,7 @@
 import { resolveRepoRoot } from "../kb/src/store.ts";
 import { allowFromTest } from "../kb/src/workers/allowlist.ts";
 import { loadCatalog } from "../kb/src/workers/catalog.ts";
+import { defaultFallback, defaultProvider } from "../kb/src/workers/config.ts";
 import { detectAll, getProvider } from "../kb/src/workers/providers/index.ts";
 import { appendRun, healthOf, readRuns, type ProviderHealth } from "../kb/src/workers/runs.ts";
 import { suggest } from "../kb/src/workers/suggest.ts";
@@ -148,7 +149,8 @@ export function parseWorkArgs(args: string[]): WorkOptions | { error: string } {
   const timeout = timeoutRaw !== undefined ? Number(timeoutRaw) : DEFAULT_TIMEOUT_S;
   if (!Number.isFinite(timeout) || timeout <= 0) return { error: "--timeout must be a positive number of seconds" };
 
-  const provider = values.get("provider") ?? "agy";
+  // Empty = not given: run() resolves it from the worker config / installed CLIs (no vendor is hard-coded).
+  const provider = values.get("provider") ?? "";
   const fallbackRaw = values.get("fallback");
   let fallback: string[] = [];
   if (fallbackRaw !== undefined) {
@@ -157,7 +159,7 @@ export function parseWorkArgs(args: string[]): WorkOptions | { error: string } {
   }
 
   if (runsLimit === undefined && !bools.has("detect") && !values.has("suggest") && probeTarget === undefined) {
-    for (const p of [provider, ...fallback]) {
+    for (const p of [provider, ...fallback].filter(Boolean)) {
       try {
         getProvider(p);
       } catch (e) {
@@ -458,6 +460,15 @@ export async function run(
 
     const root = git(o.dir ?? process.cwd(), "rev-parse", "--show-toplevel").stdout.trim();
     if (!root) return usage("not inside a git repo");
+
+    if (!o.provider) {
+      try {
+        o.provider = defaultProvider(root);
+      } catch (e) {
+        return usage((e as Error).message);
+      }
+      if (!o.fallback.length) o.fallback = defaultFallback(o.provider, root);
+    }
 
     let cwd = root;
     if (o.worktree) {

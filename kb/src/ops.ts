@@ -2,10 +2,11 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, join } from "node:path";
-import { DEFAULT_MODEL, agyJson } from "./agy.ts";
+import { DEFAULT_MODEL } from "./agy.ts";
 import { codeIndexFor } from "./code/index.ts";
 import { DATA_NOTE, fileSummarySpec } from "./specs/file-summary.ts";
 import { GITATTRIBUTES, GITIGNORE, KbStore, TYPES, kbHome, openKb, type EntryType, type Scope } from "./store.ts";
+import { resolveChain } from "./workers/config.ts";
 import { runFanout } from "./workers/fanout.ts";
 import { getProvider } from "./workers/providers/index.ts";
 import { appendRun } from "./workers/runs.ts";
@@ -58,19 +59,16 @@ export interface BootstrapOptions {
   /** Model for the first provider of the chain (default for agy: KB_AGY_MODEL or the agy default). */
   model?: string;
   effort?: Effort;
-  /** Provider chain, first is primary, the second is the retry provider (default ["agy"]). */
+  /** Provider chain, first is primary, the second is the retry provider (default: worker config, else the first installed CLI). */
   providers?: string[];
   concurrency?: number;
   /** Only new or stale files (kb refresh). */
   refresh?: boolean;
 }
 
-export const DEFAULT_PROVIDERS = ["agy"];
-
-/** "a,b" -> ["a","b"]; empty/undefined -> default chain. */
+/** "a,b" -> ["a","b"]; empty/undefined -> [] (callers then use resolveChain: worker config, else the first installed CLI). */
 export function parseProviders(v: string | undefined): string[] {
-  const l = (v ?? "").split(",").map((x) => x.trim()).filter(Boolean);
-  return l.length ? l : DEFAULT_PROVIDERS;
+  return (v ?? "").split(",").map((x) => x.trim()).filter(Boolean);
 }
 
 function modelsFor(chain: string[], model?: string): Record<string, string> {
@@ -126,7 +124,7 @@ export async function bootstrap(opts: BootstrapOptions = {}): Promise<BootstrapR
   const kb = openKb(opts.repo);
   const store = kb.repo;
   if (!store?.root) throw new Error("not inside a repo (use --repo <path>)");
-  const chain = opts.providers?.length ? opts.providers : DEFAULT_PROVIDERS;
+  const chain = resolveChain(opts.providers, store.root);
   const root = store.root;
   let removed: string[] = [];
   if (opts.refresh) {
@@ -211,7 +209,7 @@ const MAP_SCHEMA = {
   required: ["title", "tags", "body"],
 };
 
-/** Note: the overview is still produced through agy only; --model is applied only when the primary provider is agy. */
+/** The overview goes through the provider chain (--model applies to the first provider). */
 export async function writeMap(opts: { repo?: string; model?: string; providers?: string[] } = {}): Promise<number> {
   const store = openKb(opts.repo).repo;
   if (!store?.root) throw new Error("not inside a repo (use --repo <path>)");
@@ -237,10 +235,30 @@ export async function writeMap(opts: { repo?: string; model?: string; providers?
     "### Directory listing",
     layout,
   ].join("\n");
-  const res = await agyJson<{ title: string; tags: string[]; body: string }>(prompt, MAP_SCHEMA, {
-    model: !opts.providers?.length || opts.providers[0] === "agy" ? opts.model : undefined,
-  });
-  store.put({ type: "map", id: "map-repo", title: res.data.title, tags: res.data.tags, paths: present, body: res.data.body, author: "agy-bootstrap" });
+  const chain = resolveChain(opts.providers, store.root);
+  const workDir = join(kbHome(), "tmp", "map-work");
+  mkdirSync(workDir, { recursive: true });
+  let res: RunResult | undefined;
+  for (const [i, name] of chain.entries()) {
+    const model = (i === 0 ? opts.model : undefined) ?? (name === "agy" ? DEFAULT_MODEL : undefined);
+    const r = await getProvider(name)
+      .run({ prompt, mode: "extract", cwd: workDir, schema: MAP_SCHEMA, ...(model ? { model } : {}) })
+      .catch(
+        (e): RunResult => ({ status: "failed", provider: name, model: "", text: "", tokens: { input: 0, output: 0 }, durationS: 0, error: e instanceof Error ? e.message : String(e) }),
+      );
+    if (r.status === "ok") {
+      res = r;
+      break;
+    }
+    if (!FALLBACK_STATUSES.has(r.status) || i === chain.length - 1) {
+      throw new Error(`map failed on ${name}: ${r.status}${r.error ? `: ${r.error.slice(0, 300)}` : ""}`);
+    }
+  }
+  const data = res?.data as { title?: string; tags?: string[]; body?: string } | undefined;
+  if (!res || !data || typeof data.title !== "string" || typeof data.body !== "string") {
+    throw new Error(`map: ${res?.provider ?? chain[0]} returned no overview`);
+  }
+  store.put({ type: "map", id: "map-repo", title: data.title, tags: data.tags ?? [], paths: present, body: data.body, author: `${res.provider}-bootstrap` });
   log("map-repo written");
   return res.tokens.input + res.tokens.output;
 }
@@ -331,7 +349,7 @@ export interface ExtractOptions {
   force?: boolean;
   model?: string;
   effort?: Effort;
-  /** Provider chain: the next one is tried when a provider reports quota/unavailable/auth (default ["agy"]). */
+  /** Provider chain: the next one is tried when a provider reports quota/unavailable/auth (default: worker config, else the first installed CLI). */
   providers?: string[];
 }
 
@@ -362,7 +380,7 @@ export async function extract(transcript: string, opts: ExtractOptions = {}): Pr
     "Transcript:",
     condense(turns),
   ].join("\n");
-  const chain = opts.providers?.length ? opts.providers : DEFAULT_PROVIDERS;
+  const chain = resolveChain(opts.providers, kb.repo?.root ?? undefined);
   const workDir = join(kbHome(), "tmp", "extract-work");
   mkdirSync(workDir, { recursive: true });
   let res: RunResult | undefined;

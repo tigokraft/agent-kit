@@ -5,6 +5,7 @@ import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { listSourceFiles } from "./ops.ts";
 import { type KbStore, kbHome, slug } from "./store.ts";
 import { DOCS_ITEM_TYPES, type DocsItem, docsPassSpec, repoDirs, repoFiles } from "./specs/docs-pass.ts";
+import { resolveChain } from "./workers/config.ts";
 import { runFanout } from "./workers/fanout.ts";
 import type { Effort } from "./workers/types.ts";
 
@@ -82,7 +83,7 @@ function docsContext(root: string): [string[], string[]] {
 export async function runDocs(store: KbStore, opts: DocsOptions = {}): Promise<DocsReport> {
   const root = store.root;
   if (!root) throw new Error("docs needs a repo");
-  const chain = opts.providers?.length ? opts.providers : ["agy"];
+  const chain = resolveChain(opts.providers, root);
   const files = opts.files ?? findDocFiles(root);
   const report: DocsReport = {
     files: files.length,
