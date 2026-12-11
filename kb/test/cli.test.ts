@@ -152,3 +152,17 @@ test("outline, def, callers, section, and code-stats work on a repo", async () =
     expect(esc.out.trim()).toBe("path outside repo");
   }
 });
+
+test("kb feedback records outcomes and rejects bad usage", async () => {
+  const sb = sandbox();
+  await kb(sb, ["put", "--type", "note", "--title", "Fb", "--paths", ""], "- body");
+  const ok = await kb(sb, ["feedback", "wrong", "note-fb", "--note", "stale claim"]);
+  expect(ok.code).toBe(0);
+  expect(ok.out).toContain("recorded [repo] wrong note-fb");
+  const dead = await kb(sb, ["feedback", "dead_end", "--query", "where is billing"]);
+  expect(dead.out).toContain('recorded [repo] dead_end "where is billing"');
+  const bad = await kb(sb, ["feedback", "meh"]);
+  expect(bad.code).toBe(1);
+  expect(bad.err).toContain("usage: kb feedback");
+  expect((await kb(sb, ["feedback", "wrong", "missing-id"])).code).toBe(1);
+});

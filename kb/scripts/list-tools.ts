@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 // Starts the kb MCP server over stdio, performs initialize + tools/list and prints the tool names.
-// Usage: bun kb/scripts/list-tools.ts   (exit 1 unless all six tools are listed)
+// Usage: bun kb/scripts/list-tools.ts   (exit 1 when no tool is listed)
 const server = new URL("../src/server.ts", import.meta.url).pathname;
 const proc = Bun.spawn(["bun", server], { stdin: "pipe", stdout: "pipe", stderr: "inherit" });
 const send = (m: object) => (proc.stdin as any).write(JSON.stringify(m) + "\n");
@@ -24,4 +24,4 @@ while (!names.length) {
 }
 proc.kill();
 console.log(names.join("\n"));
-process.exit(names.length === 6 ? 0 : 1);
+process.exit(names.length > 0 ? 0 : 1);

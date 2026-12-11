@@ -17,6 +17,7 @@ import { runHarvest } from "./code/comments.ts";
 import { renderDocsReport, runDocs } from "./docs.ts";
 import { bootstrap, extract, parseProviders, sync, writeMap } from "./ops.ts";
 import type { Effort } from "./workers/types.ts";
+import { OUTCOMES, isOutcome, recordFeedback } from "./feedback.ts";
 import { TYPES, openKb, putStore, storesFor, type Entry, type EntryType, type KbStore, type PutInput } from "./store.ts";
 
 export const HELP = `kb — AI knowledge base
@@ -27,6 +28,7 @@ export const HELP = `kb — AI knowledge base
   kb extract <transcript.jsonl> [--force] [--providers a,b]           pull lessons/decisions from a Claude session
   echo <body> | kb put --type t --title t [--tags a,b] [--paths x,y] [--scope global]
   kb search <query> | kb get <id...> | kb stale | kb reindex
+  kb feedback <useful|wrong|dead_end> [id] [--query q] [--note n]    mark an entry wrong (NEEDS CHECK) or a query a dead end (listed in kb map)
   kb outline <path> [--budget n] [--repo path]                        file defs + KB note (file:line)
   kb def <name> [--budget n] [--repo path]                            symbol definitions + file KB notes
   kb callers <name> [--depth n] [--budget n] [--repo path]            callers + text-only mentions cross-check
@@ -43,7 +45,7 @@ export const PUT_USAGE =
   "usage: echo <body> | kb put --type <t> --title <t> [--tags a,b] [--paths x,y] [--id id] [--scope global] [--source s] [--confidence c] [--verified YYYY-MM-DD]";
 
 const VALUE_FLAGS = new Set([
-  "model", "effort", "providers", "concurrency", "repo", "type", "title", "tags", "paths", "id", "scope", "author", "source", "confidence", "verified", "limit", "path", "depth", "budget",
+  "model", "effort", "providers", "concurrency", "repo", "type", "title", "tags", "paths", "id", "scope", "author", "source", "confidence", "verified", "limit", "path", "depth", "budget", "query", "note",
 ]);
 
 export interface Parsed {
@@ -253,6 +255,27 @@ export async function run(argv: string[], out: (s: string) => void = console.log
       }
       out(renderGet(found, missing));
       return missing.length ? 1 : 0;
+    }
+
+    case "feedback": {
+      const outcome = pos[0];
+      if (!isOutcome(outcome)) {
+        console.error(`usage: kb feedback <${OUTCOMES.join("|")}> [id] [--query q] [--note n] [--scope repo|global]`);
+        return 1;
+      }
+      const kb = openKb(repo);
+      try {
+        const scope = (str(flags.scope) as "repo" | "global" | "all" | undefined) ?? "all";
+        const { store, feedback } = recordFeedback(kb, { outcome, id: pos[1], query: str(flags.query), note: str(flags.note), author: str(flags.author) || "cli" }, scope);
+        out(`recorded [${store.scope}] ${feedback.outcome}${feedback.id ? ` ${feedback.id}` : ""}${feedback.query ? ` "${feedback.query}"` : ""}`);
+        return 0;
+      } catch (e) {
+        console.error((e as Error).message);
+        return 1;
+      } finally {
+        kb.repo?.close();
+        kb.global.close();
+      }
     }
 
     case "stale": {

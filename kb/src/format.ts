@@ -14,6 +14,7 @@ import {
 } from "./code/budget.ts";
 import { codeIndexFor, CodeIndex, splitIdentifier } from "./code/index.ts";
 import { findSections, formatSections } from "./code/sections.ts";
+import { deadEnds, needsCheck, needsCheckMark, renderDeadEnds } from "./feedback.ts";
 import { listSourceFiles } from "./ops.ts";
 import { type Entry, type KbStore, type StaleProblem, type SearchHit } from "./store.ts";
 
@@ -24,7 +25,7 @@ export function staleMark(problems: StaleProblem[]): string {
 /** `[scope] id · type · title [STALE: ...]` (the CLI omits the type). */
 export function headline(store: KbStore, e: Entry, opts: { type?: boolean } = {}): string {
   const parts = [e.id, ...(opts.type === false ? [] : [e.type]), e.title];
-  return `[${store.scope}] ${parts.join(" · ")}${staleMark(store.staleOf(e))}`;
+  return `[${store.scope}] ${parts.join(" · ")}${staleMark(store.staleOf(e))}${needsCheckMark(store, e)}`;
 }
 
 export function metaLine(e: Entry): string {
@@ -58,10 +59,10 @@ export function renderMap(store: KbStore): string {
   const entries = store.load();
   const stale = store.stale(entries);
   const staleIds = new Set(stale.map((s) => s.entry.id));
+  const checkIds = needsCheck(store, entries);
+  const counts = `${stale.length ? `, ${stale.length} stale` : ""}${checkIds.size ? `, ${checkIds.size} need check` : ""}`;
   const head =
-    store.scope === "global"
-      ? `# global: ${entries.length} entries`
-      : `# repo ${store.name}: ${entries.length} entries${stale.length ? `, ${stale.length} stale` : ""}`;
+    store.scope === "global" ? `# global: ${entries.length} entries${counts}` : `# repo ${store.name}: ${entries.length} entries${counts}`;
   const out = [head];
   const map = entries.find((e) => e.id === "map-repo") ?? entries.find((e) => e.type === "map");
   if (map) out.push(`${map.id} · ${map.type} · ${map.title}\n${metaLine(map)}\n${map.body}`);
@@ -72,17 +73,26 @@ export function renderMap(store: KbStore): string {
   }
   for (const type of [...groups.keys()].sort()) {
     const list = groups.get(type)!.sort((a, b) => (a.id < b.id ? -1 : 1));
-    out.push(`## ${type} (${list.length})\n${list.map((e) => `- ${e.id}: ${e.title}${staleIds.has(e.id) ? " [STALE]" : ""}`).join("\n")}`);
+    out.push(`## ${type} (${list.length})\n${list.map((e) => `- ${e.id}: ${e.title}${staleIds.has(e.id) ? " [STALE]" : ""}${checkIds.has(e.id) ? " [NEEDS CHECK]" : ""}`).join("\n")}`);
   }
+  const dead = renderDeadEnds(deadEnds(store));
+  if (dead) out.push(dead);
   return out.join("\n\n");
 }
 
 export function renderStale(store: KbStore): string {
   const stale = store.stale();
-  if (!stale.length) return "No stale entries.";
-  return stale
-    .map(({ entry, problems }) => `- ${entry.id} · ${entry.type} · ${entry.title} — ${problems.map((p) => `${p.path} (${p.state})`).join(", ")}`)
-    .join("\n");
+  const checks = [...needsCheck(store)];
+  if (!stale.length && !checks.length) return "No stale entries.";
+  const lines = stale.map(
+    ({ entry, problems }) => `- ${entry.id} · ${entry.type} · ${entry.title} — ${problems.map((p) => `${p.path} (${p.state})`).join(", ")}`,
+  );
+  if (checks.length) {
+    lines.push("marked wrong, needs check:");
+    const byId = new Map(store.load().map((e) => [e.id, e]));
+    for (const [id, f] of checks) lines.push(`- ${id} · ${byId.get(id)?.title ?? ""}${f.note ? ` — ${f.note}` : ""}`);
+  }
+  return lines.join("\n");
 }
 
 function normRepoPath(root: string, p: string): string | null {

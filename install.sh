@@ -118,7 +118,7 @@ kb_rules() {
 Every repo has a shared AI knowledge base (.kb/, plus a global one). It exists to save tokens.
 - Starting work in a repo: call kb_map once. Before reading or grepping files: kb_search (path= for a file/dir).
 - Before reading a source file: call kb_outline (or kb_def / kb_callers for a symbol), then read only the line ranges needed. When you write a brief for another agent, copy this rule into it.
-- STALE entries: verify against the file, then kb_put the correction.
+- STALE or NEEDS CHECK entries: verify against the file, then kb_put the correction. A wrong entry or a search that went nowhere: kb_feedback (wrong + id, dead_end + query).
 - After learning anything non-obvious (fix, trap, decision, convention): kb_put it with author "$2". Terse bullets, link paths.
 <!-- /agent-kit:kb -->
 RULES

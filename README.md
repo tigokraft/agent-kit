@@ -48,6 +48,8 @@ The repo KB is the one of the git repo containing the working directory (or the 
 
 **Code index:** deterministic tree-sitter index (TS/JS/TSX, Svelte, Astro, Go, Rust) stored in `.kb/index.db` next to the FTS index, refreshed incrementally by file mtime/size/sha1 on every lookup, never committed, no LLM. Grammars are vendored in `kb/grammars` (refresh with `bun kb/scripts/vendor-grammars.ts`); generated dirs and `.d.ts`/`.min.js` are skipped; calls resolved by name carry a confidence (inferred 0.95/0.85/0.55, ambiguous 0.2).
 
+**Feedback:** `.kb/feedback.jsonl` (repo) / `~/.kb/global/feedback.jsonl` is an append-only log, committed with `merge=union`, one JSON object per line: `{"ts","outcome","id"?,"query"?,"note"?,"author"}`. `kb.jsonl` is never rewritten by feedback. An entry is NEEDS CHECK when its latest feedback is `wrong` and it was not updated since; the mark shows in `kb_map`, `kb_search` and `kb_stale`. Dead ends are keyed by the lower-cased query; a later `useful` for the same query clears one.
+
 ### MCP tools (server `kb`)
 
 | Tool | Does |
@@ -57,6 +59,7 @@ The repo KB is the one of the git repo containing the working directory (or the 
 | `kb_get` | Full entries by `ids`. |
 | `kb_put` | Create/update (`type`, `title`, `body` required; same `id` = update; default scope repo, global outside a repo). Computes `hashes` from `paths`. |
 | `kb_delete` | Delete entries by `ids`. |
+| `kb_feedback` | `outcome` `useful`/`wrong`/`dead_end` + `id` and/or `query` + `note`. `wrong` flags the entry NEEDS CHECK (until it is updated or marked useful), `dead_end` lists the query under "known dead ends" in `kb_map`. |
 | `kb_stale` | Repo entries whose linked files changed or disappeared. |
 | `kb_outline` | File defs + KB note as `file:line` text within `budget` (200..20000, default 2000). |
 | `kb_def` | Symbol definitions as `file:line` ranges, signatures, and file KB notes within `budget` (default 2000). |
@@ -77,6 +80,7 @@ kb map                                                              rebuild the 
 kb extract <transcript.jsonl> [--force]                             pull lessons/decisions from a Claude session via a worker provider
 echo <body> | kb put --type t --title t [--tags a,b] [--paths x,y] [--scope global]
 kb search <query> | kb get <id...> | kb stale | kb reindex
+kb feedback <useful|wrong|dead_end> [id] [--query q] [--note n]    mark an entry wrong or a query a dead end
 kb outline <path> [--budget n] [--repo path]                        file defs + KB note (file:line)
 kb def <name> [--budget n] [--repo path]                            symbol definitions + file KB notes
 kb callers <name> [--depth n] [--budget n] [--repo path]            callers + text-only mentions cross-check

@@ -16,6 +16,7 @@ import {
   renderSection,
   renderStale,
 } from "./format.ts";
+import { OUTCOMES, recordFeedback } from "./feedback.ts";
 import { CONFIDENCES, SOURCES, TYPES, openKb, putStore, storesFor, type Entry, type KbStore } from "./store.ts";
 
 export const INSTRUCTIONS = `Shared knowledge base for this repo (committed in .kb/) and for all repos (global).
@@ -24,6 +25,7 @@ It exists to save tokens: other agents already wrote down what they learned.
 - Before reading or grepping source files: kb_search (use path= for a file/dir). Only open files the KB doesn't answer.
 - Before reading a source file: call kb_outline (or kb_def / kb_callers for a symbol), then read only the line ranges needed. When writing a brief for another agent or subagent, copy this rule into it.
 - Entries marked STALE: their linked file changed. Verify against the file, then kb_put the corrected entry.
+- When a KB answer was wrong or a search went nowhere, call kb_feedback (wrong needs the entry id; dead_end takes the query). Entries marked NEEDS CHECK and known dead ends show up in kb_map.
 - After learning anything non-obvious (a fix that took effort, a trap, a decision and its reason, a convention), kb_put it. Repo-specific → scope repo; applies across projects → scope global.
 - Writing style: terse bullets, one concept per entry, link paths when it is about specific files. Prefer updating an existing entry (same id) over creating a near-duplicate.`;
 
@@ -197,6 +199,36 @@ export function createServer(): McpServer {
       inputSchema: { repo },
     },
     async ({ repo: r }) => withRepoStore(r, (store) => renderStale(store)),
+  );
+
+  server.registerTool(
+    "kb_feedback",
+    {
+      description:
+        "Tell the KB whether an entry or a search helped. wrong (needs id): the entry is flagged NEEDS CHECK in kb_map/kb_search until someone updates it. dead_end (id or query): the query is listed under known dead ends in kb_map so nobody repeats it. useful: clears a flag/dead end. Cheap, call it when a KB answer saved you a read or sent you the wrong way.",
+      inputSchema: {
+        outcome: z.enum(OUTCOMES),
+        id: z.string().optional().describe("Entry id the outcome is about."),
+        query: z.string().optional().describe("The search or question the outcome is about."),
+        note: z.string().optional().describe("One line: what was wrong, or why it was a dead end."),
+        author: z.string().optional().describe("Your name/role. Default agent."),
+        scope: scopeAll,
+        repo,
+      },
+    },
+    async ({ outcome, id, query, note, author, scope, repo: r }) => {
+      let kb: ReturnType<typeof openKb> | undefined;
+      try {
+        kb = openKb(r);
+        const { store, feedback } = recordFeedback(kb, { outcome, id, query, note, author }, scope);
+        return text(`recorded [${store.scope}] ${feedback.outcome}${feedback.id ? ` ${feedback.id}` : ""}${feedback.query ? ` "${feedback.query}"` : ""}`);
+      } catch (e) {
+        return fail(e);
+      } finally {
+        kb?.repo?.close();
+        kb?.global.close();
+      }
+    },
   );
 
   server.registerTool(

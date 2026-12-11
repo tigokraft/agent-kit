@@ -32,6 +32,7 @@ Why: the orchestrator's context is the expensive resource. Workers do the readin
 
 - Start: `kb_map` once. If the repo KB is empty, suggest `kb bootstrap` and run it if the user agrees.
 - Also call `kb_stale`; if entries are stale, tell the user the count and offer `kb refresh`, then fix stale decision/lesson entries through a worker brief.
+- Entries flagged NEEDS CHECK (marked wrong through `kb_feedback`) are included in `kb_stale`; verify them before relying on them, and `kb_feedback` any answer that was wrong or any search that went nowhere (`dead_end` + the query). Known dead ends are listed in `kb_map`.
 - Before reading any file: `kb_search` (use `path=`). Read source yourself only in small targeted slices when a decision depends on it. Prefer a worker to explore and report.
 - Read diffs (`git diff --stat`, then targeted hunks), not whole files.
 

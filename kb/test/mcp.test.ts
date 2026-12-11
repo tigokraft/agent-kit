@@ -47,13 +47,14 @@ beforeAll(async () => {
 });
 afterAll(() => proc.kill());
 
-test("tools/list exposes all 13 kb tools", async () => {
+test("tools/list exposes all 14 kb tools", async () => {
   const res = await rpc("tools/list");
   expect(res.result.tools.map((t: any) => t.name).sort()).toEqual([
     "kb_callees",
     "kb_callers",
     "kb_def",
     "kb_delete",
+    "kb_feedback",
     "kb_get",
     "kb_importers",
     "kb_imports",
@@ -222,4 +223,17 @@ test("code index tools and kb_search symbol/vocab enrichment work end to end", a
   } finally {
     rmSync(join(codeSb.repo, ".."), { recursive: true, force: true });
   }
+});
+
+test("kb_feedback flags a wrong entry, lists dead ends in kb_map and rejects bad input", async () => {
+  await call("kb_put", { type: "gotcha", title: "Feedback target", body: "- claim" });
+  expect(await call("kb_feedback", { outcome: "wrong", id: "gotcha-feedback-target", note: "outdated" })).toBe("recorded [repo] wrong gotcha-feedback-target");
+  expect(await call("kb_feedback", { outcome: "dead_end", query: "payment retries", note: "not documented" })).toBe('recorded [repo] dead_end "payment retries"');
+  const map = await call("kb_map", { scope: "repo" });
+  expect(map).toContain("- gotcha-feedback-target: Feedback target [NEEDS CHECK]");
+  expect(map).toContain('## known dead ends (1)\n- "payment retries": not documented');
+  expect(await call("kb_search", { query: "claim" })).toContain("[NEEDS CHECK]");
+  expect(await call("kb_feedback", { outcome: "wrong", query: "no id" })).toContain("error: ");
+  await call("kb_put", { type: "gotcha", title: "Feedback target", body: "- corrected claim" });
+  expect(await call("kb_map", { scope: "repo" })).not.toContain("NEEDS CHECK");
 });
