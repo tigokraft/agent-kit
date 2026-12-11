@@ -159,7 +159,7 @@ Exit codes: `0` ok, `1` failed, `2` usage error, `3` cooling down, blocked, or u
 
 **Catalog and override:** seeded into `$KB_HOME/workers/catalog.json` on first load. A repo can override or add entries in `.kb/workers.json` (matched by `id`; `{"id": "...", "disabled": true}` disables an entry).
 
-**Run log, cool-down, and blocking:** every run and `--probe` appends a record to `$KB_HOME/workers/runs.jsonl`. A `quota` status puts that provider in a 30-minute cool-down; `auth` or `unavailable` as the latest run marks it `blocked`. Cooling/blocked providers are skipped (exit `3`) until the cool-down expires, a successful `--probe [provider]` clears the block, or `--force` overrides it.
+**Run log, cool-down, and blocking:** every run and `--probe` appends a record to `$KB_HOME/workers/runs.jsonl`. A `quota` status puts that provider in a 30-minute cool-down; `auth` or `unavailable` as the latest run marks it `blocked`. Cooling/blocked providers are skipped (exit `3`) until the cool-down expires, a later successful run or `--probe [provider]` clears it, or `--force` overrides it.
 
 ### Safety
 

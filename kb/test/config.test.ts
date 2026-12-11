@@ -114,3 +114,30 @@ describe("catalog backfill", () => {
     expect(ids.filter((i) => i === "claude:sonnet")).toHaveLength(1);
   });
 });
+
+describe("provider classification", () => {
+  test("copilot usage stats (premiumRequests) are not a quota message", async () => {
+    const { classifyStatus } = await import("../src/workers/providers/shared.ts");
+    expect(classifyStatus('{"usage":{"premiumRequests":0}} Execution failed')).toBe("failed");
+    expect(classifyStatus("premium request limit reached")).toBe("quota");
+  });
+
+  test("copilot auto model gets no reasoning effort flag", async () => {
+    const { buildCopilotArgs } = await import("../src/workers/providers/copilot.ts");
+    const req = { prompt: "x", mode: "review" as const, cwd: ".", effort: "low" as const };
+    expect(buildCopilotArgs(req, "auto")).not.toContain("--reasoning-effort");
+    expect(buildCopilotArgs(req, "gpt-custom")).toContain("--reasoning-effort");
+  });
+});
+
+describe("cool-down", () => {
+  test("a later ok run clears a quota cool-down", async () => {
+    const { healthOf } = await import("../src/workers/runs.ts");
+    const base = { kind: "probe", provider: "copilot", model: "m", mode: "extract", durationS: 1, tokensIn: 0, tokensOut: 0, changedFiles: 0, fixups: 0 } as const;
+    const now = new Date("2026-12-11T10:00:00Z");
+    const quota = { ...base, ts: "2026-12-11T09:50:00Z", status: "quota" as const };
+    const ok = { ...base, ts: "2026-12-11T09:55:00Z", status: "ok" as const };
+    expect(healthOf("copilot", [quota], now).state).toBe("cooling");
+    expect(healthOf("copilot", [quota, ok], now).state).toBe("ok");
+  });
+});

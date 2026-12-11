@@ -146,7 +146,7 @@ export function classifyStatus(
     /auth|oauth|login|sign[- ]in|unauthorized|api[_ -]?key|credential/i;
   const quotaRe =
     patterns.quota ??
-    /quota|rate limit|\b429\b|resource_exhausted|usage limit|premium/i;
+    /quota|rate limit|\b429\b|resource_exhausted|usage limit|premium(?!Requests)/i; // premiumRequests is a usage-stats key, not a quota message
 
   if (unavailableRe.test(msg)) return "unavailable";
   if (authRe.test(msg)) return "auth";

@@ -79,18 +79,21 @@ export interface ProviderHealth {
   reason?: string;
 }
 
+/** Latest quota run for a provider, unless a later ok run shows the quota is back. */
 function latestQuotaRun(
   runs: readonly RunRecord[],
   provider: string,
 ): { run: RunRecord; ms: number } | null {
   let best: { run: RunRecord; ms: number } | null = null;
+  let lastOkMs = -Infinity;
   for (const run of runs) {
-    if (run.provider !== provider || run.status !== "quota") continue;
+    if (run.provider !== provider) continue;
     const ms = Date.parse(run.ts);
     if (!Number.isFinite(ms)) continue;
-    if (!best || ms > best.ms) best = { run, ms };
+    if (run.status === "ok" && ms > lastOkMs) lastOkMs = ms;
+    if (run.status === "quota" && (!best || ms > best.ms)) best = { run, ms };
   }
-  return best;
+  return best && best.ms > lastOkMs ? best : null;
 }
 
 /** Compute cool-down expiry for a provider from an in-memory run list, or null when not cooling down. */

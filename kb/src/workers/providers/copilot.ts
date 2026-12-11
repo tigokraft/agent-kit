@@ -69,7 +69,8 @@ function buildCopilotArgsWithAllow(
 ): string[] {
   // Never pass --allow-all (or similar); deny url tools in all modes.
   const args = ["-p", promptOverride ?? req.prompt, "--output-format", "json", "-s", "--model", model];
-  if (req.effort) args.push("--reasoning-effort", req.effort);
+  // "auto" lets Copilot choose the model, and such a model rejects an explicit reasoning effort.
+  if (req.effort && model !== "auto") args.push("--reasoning-effort", req.effort);
   if (req.resume) args.push("--resume", req.resume);
 
   if (req.mode === "code") {
