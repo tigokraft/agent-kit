@@ -65,9 +65,9 @@ describe("formatOutline", () => {
     const out = formatOutline("kb/src/store.ts", defs);
     expect(out.split("\n")).toEqual([
       "kb/src/store.ts (3 defs)",
-      "L10-40 class Store | export class Store {",
-      "  L12-20 method get [Store] | get(id: string)",
-      "L42-50 function helper | function helper()",
+      "L10-40 export class Store",
+      "  L12-20 get(id: string) [Store]",
+      "L42-50 function helper()",
     ]);
   });
 
@@ -92,7 +92,7 @@ describe("formatOutline", () => {
     const tight = formatOutline("kb/src/store.ts", defs, note, 200);
     const tightLines = tight.split("\n");
     expect(tightLines[1]).toBe("kb: arch-store · Store design [STALE]");
-    expect(tightLines[2]).toBe("L10-40 class Store | export class Store {");
+    expect(tightLines[2]).toBe("L10-40 export class Store");
     expect(tight).not.toContain("b2");
   });
 });

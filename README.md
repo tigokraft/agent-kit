@@ -183,6 +183,10 @@ Exit codes: `0` ok, `1` failed, `2` usage error, `3` cooling down, blocked, or u
 - CLIs may merge user-level configuration.
 - Prefix allow/deny rules cannot constrain every argument.
 
+## Benchmark
+
+`bun kb/scripts/bench.ts` measures the token cost of 10 lookup tasks with and without the KB; results and limits in [docs/benchmark.md](docs/benchmark.md).
+
 ## Roadmap
 
 KB v2 (code index, multi-provider workers, steering hook): see [docs/plan-kb-v2.md](docs/plan-kb-v2.md).

@@ -1,6 +1,6 @@
 # Plan: KB v2 — code index, multi-provider workers, steering
 
-Status: planned 2026-12-09. Phases 0-5 done (4: steering hook, rules; 5: `kb_feedback`, 2026-12-11); 6 (benchmark) open. Decisions are recorded in the KB (`kb_search type=decision tags=kb-v2`).
+Status: planned 2026-12-09. Phases 0-5 done (4: steering hook, rules; 5: `kb_feedback`, 2026-12-11); 6 (benchmark) done, see [benchmark.md](benchmark.md). Decisions are recorded in the KB (`kb_search type=decision tags=kb-v2`).
 
 ## Why
 

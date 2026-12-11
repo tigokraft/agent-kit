@@ -106,7 +106,7 @@ test("outline, def, callers, section, and code-stats work on a repo", async () =
   const outline = await kb(sb, ["outline", "src/lib.ts"]);
   expect(outline.code).toBe(0);
   expect(outline.out).toContain("src/lib.ts (1 defs)");
-  expect(outline.out).toContain("L1-3 function greet");
+  expect(outline.out).toContain("L1-3 export function greet(who: string): string");
 
   const def = await kb(sb, ["def", "greet"]);
   expect(def.code).toBe(0);

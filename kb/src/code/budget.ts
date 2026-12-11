@@ -64,11 +64,22 @@ export function fitBudget(lines: string[], budgetTokens = DEFAULT_BUDGET_TOKENS)
   return kept.length > 0 ? `${kept.join("\n")}\n${omissionLine}` : omissionLine;
 }
 
+const FUNCTION_KINDS = new Set(["function", "method", "arrow"]);
+
+/** `L88-224 export function f(a: string): void`; kind and name are only spelled out when the signature does not show the name. */
 function formatDefLine(def: CodeDef, prefix = ""): string {
   const indent = def.parent ? "  " : "";
+  const sig = def.signature.replace(/\s*\{\s*$/, "").trim();
+  const text = sig && sig.includes(def.name) ? sig : `${def.kind} ${def.name}${sig ? ` | ${sig}` : ""}`;
   const parent = def.parent ? ` [${def.parent}]` : "";
-  const sig = def.signature ? ` | ${def.signature}` : "";
-  return `${indent}${prefix}L${def.line}-${def.endLine} ${def.kind} ${def.name}${parent}${sig}`;
+  return `${indent}${prefix}L${def.line}-${def.endLine} ${truncateLine(text, 110)}${parent}`;
+}
+
+/** Defs declared inside a function body are implementation detail, not structure. */
+function isLocalDef(def: CodeDef, all: CodeDef[]): boolean {
+  if (!def.parent) return false;
+  const parent = all.find((d) => d.name === def.parent && d.line <= def.line && d.endLine >= def.endLine);
+  return !!parent && FUNCTION_KINDS.has(parent.kind);
 }
 
 function truncateLine(line: string, max = 160): string {
@@ -100,7 +111,7 @@ export function formatOutline(
     }
   }
   for (const def of defs) {
-    lines.push(formatDefLine(def));
+    if (!isLocalDef(def, defs)) lines.push(formatDefLine(def));
   }
   return fitBudget(lines, budgetTokens);
 }

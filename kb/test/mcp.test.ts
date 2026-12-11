@@ -148,7 +148,7 @@ test("code index tools and kb_search symbol/vocab enrichment work end to end", a
     const outline = await call("kb_outline", { path: "src/math.ts", repo: codeSb.repo });
     expect(outline).toContain("src/math.ts (1 defs)");
     expect(outline).toContain("kb: file-src-math-ts · src/math.ts — addition helper");
-    expect(outline).toContain("L1-3 function addNumbers");
+    expect(outline).toContain("L1-3 export function addNumbers(a: number, b: number): number");
 
     const def = await call("kb_def", { name: "addNumbers", repo: codeSb.repo });
     expect(def).toContain("src/math.ts:L1-3 function addNumbers");
