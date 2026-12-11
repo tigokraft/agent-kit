@@ -1,25 +1,37 @@
 # agent-kit
 
-Agent tooling for Claude Code and Antigravity (`agy`), built on bun + TypeScript.
+Agent tooling that works with any coding-agent CLI you have (Claude Code, Antigravity `agy`, GitHub Copilot, Gemini CLI, Codex, OpenCode), including just one of them. Built on bun + TypeScript.
 
 | Part | What it is |
 | --- | --- |
 | `kb/` | Shared AI knowledge base: MCP server (`kb`), `kb` CLI, SessionEnd extraction hook. Saves tokens: agents search the KB before reading files. |
-| `bin/agy-run.ts` | Runs a brief through headless agy and prints a compact report (`agy-run`). |
+| `bin/work-run.ts` | Runs a brief through any worker provider and prints a compact report (`work-run`). `agy-run` is the older agy-only runner. |
 | `hooks/orchestrate-guard.ts` | Claude Code hook that keeps the main session from editing files while orchestrator mode is on. |
 | `skills/orchestrate`, `skills/orchestrate-off` | The orchestrator workflow and its user-only off switch. |
-| `agents/coder.md` | Sonnet worker the orchestrator delegates single briefs to. |
-| `install.sh` | Idempotent installer that links all of the above into Claude Code and agy. |
+| `agents/coder.md` | Claude Code only: Sonnet subagent, an optional extra delivery path next to `work-run`. |
+| `install.sh` | Idempotent installer that wires the above into whichever of the six CLIs are installed. |
 
 ## Install
 
-Needs `bun`, `jq`, `claude` and `agy` on PATH, and an existing `~/.claude/settings.json` (the installer backs it up to `settings.json.bak-agent-kit`).
+Needs `bun`, `jq` and at least one of `claude`, `agy`, `copilot`, `gemini`, `codex`, `opencode` on PATH. With Claude Code it also needs an existing `~/.claude/settings.json` (backed up to `settings.json.bak-agent-kit`).
 
 ```sh
 ./install.sh
 ```
 
-It installs the kb dependencies, writes the `kb` and `agy-run` launchers to `~/.local/bin`, registers the `kb` MCP server with Claude Code and agy (plus the agy permission rules `mcp(kb/*)` and `read_file(<parent of this checkout>)`), merges the four hooks into `~/.claude/settings.json`, symlinks the skills and the `coder` agent into `~/.claude`, adds a KB section to `~/.gemini/GEMINI.md`, and creates/syncs the global KB in `~/.kb/global`. Restart Claude Code afterwards.
+For every detected CLI the installer registers the `kb` MCP server (agy also gets the permission rules `mcp(kb/*)` and `read_file(<parent of this checkout>)`) and appends the KB usage rules to that CLI's global instructions file (`~/.gemini/GEMINI.md`, `~/.copilot/copilot-instructions.md`, `~/.codex/AGENTS.md`, `~/.config/opencode/AGENTS.md`). It also installs the `kb`, `work-run` and `agy-run` launchers in `~/.local/bin` and creates/syncs the global KB in `~/.kb/global`. Claude Code additionally gets the four hooks merged into `~/.claude/settings.json` and the skills and the `coder` agent symlinked into `~/.claude`; the other CLIs get the `orchestrate` skill in `~/.agents/skills`. Restart the CLIs afterwards. `work-run --detect` shows what was found.
+
+Support matrix (see [docs/providers.md](docs/providers.md) for details):
+
+| Provider | Code edits | Shell in code mode | Status |
+| --- | --- | --- | --- |
+| `claude` | yes | yes (allowlist) | primary adapter |
+| `agy` | yes (`accept-edits`) | no | primary adapter |
+| `copilot` | yes | yes (allowlist) | implemented; confirm with `work-run --probe copilot` |
+| `gemini` | yes (`auto_edit`) | no | implemented; confirm with `work-run --probe gemini` |
+| `codex`, `opencode` | no (review/extract only) | no | flags unverified (tested with fake binaries) |
+
+The orchestrator guard hook only exists in Claude Code. Other CLIs follow the `orchestrate` skill text without a hard stop.
 
 ## Knowledge base
 
@@ -58,10 +70,10 @@ Check the server: `bun kb/scripts/list-tools.ts`.
 ### CLI (`kb`)
 
 ```
-kb bootstrap [--force] [--model m] [--concurrency n] [--repo path]   summarize repo files via agy into .kb/
+kb bootstrap [--force] [--model m] [--concurrency n] [--repo path]   summarize repo files via a worker provider into .kb/
 kb refresh                                                          same, only new/stale files
 kb map                                                              rebuild the repo overview entry
-kb extract <transcript.jsonl> [--force]                             pull lessons/decisions from a Claude session via agy
+kb extract <transcript.jsonl> [--force]                             pull lessons/decisions from a Claude session via a worker provider
 echo <body> | kb put --type t --title t [--tags a,b] [--paths x,y] [--scope global]
 kb search <query> | kb get <id...> | kb stale | kb reindex
 kb outline <path> [--budget n] [--repo path]                        file defs + KB note (file:line)
@@ -101,9 +113,11 @@ Exit codes: 0 ok, 1 agy failed (hand the brief to `coder`), 2 usage error. Defau
 
 ## Orchestrator mode
 
-`/orchestrate` (skill) makes the main session plan, ask, delegate (`agy-run` or `coder` subagents), verify and record knowledge instead of coding. The guard hook enforces it: loading the `orchestrate` skill or typing `/orchestrate` switches it on (state file `~/.kb/state/orchestrate/<session_id>`), the user's `/orchestrate-off` switches it off, and while on, `PreToolUse` denies `Edit`/`Write`/`MultiEdit`/`NotebookEdit` and shell writes to project files (redirects, `rm`, `mv`, `cp`, `tee`, `sed -i`, `git apply`, inline `python -c`/`node -e` writers, ...) in the main session only. Shell writes whose targets are all under `/tmp`, `/private/tmp`, `$TMPDIR` or the session scratchpad are allowed (a command that also touches a project file is still denied); the `Write` tool stays denied everywhere. Subagent calls carry `agent_id` and are never touched. Heredoc bodies (agy briefs) are data, so `<`, `>` and `->` inside them are fine.
+`/orchestrate` (skill) makes the main session plan, ask, delegate (`work-run` workers, or `coder` subagents in Claude Code), verify and record knowledge instead of coding. It names no provider: it runs `work-run --detect`, then `work-run --suggest KIND` per slice, so it works the same with one provider (claude only, copilot only, ...) or several. Briefs are contracts (goal, inputs, do-not-load, task, outputs, check, commits, out of scope), and `work-run --step NAME` keeps each brief and report on disk under `.orchestrate/NAME/` (git-ignored) so any session or provider can resume (`work-run --steps`, `echo pass | work-run --check NAME`).
 
-Commits during orchestrated work are granular, one line, Conventional Commits; workers push to `wip/<step>`, main is pushed only after the orchestrator verified the step.
+In Claude Code a guard hook enforces it: loading the `orchestrate` skill or typing `/orchestrate` switches it on (state file `~/.kb/state/orchestrate/<session_id>`), the user's `/orchestrate-off` switches it off, and while on, `PreToolUse` denies `Edit`/`Write`/`MultiEdit`/`NotebookEdit` and shell writes to project files (redirects, `rm`, `mv`, `cp`, `tee`, `sed -i`, `git apply`, inline `python -c`/`node -e` writers, ...) in the main session only. Shell writes whose targets are all under `/tmp`, `/private/tmp`, `$TMPDIR` or the session scratchpad are allowed (a command that also touches a project file is still denied); the `Write` tool stays denied everywhere. Subagent calls carry `agent_id` and are never touched. Heredoc bodies (briefs) are data, so `<`, `>` and `->` inside them are fine. Other CLIs have no such hook: the skill text is the only enforcement.
+
+Commits during orchestrated work are granular, one line, Conventional Commits. `work-run` workers cannot commit or push (the allowlist blocks it), so the orchestrator commits their worktree output after verifying; main is pushed only after the orchestrator verified the step.
 
 ## Tests
 
@@ -126,7 +140,7 @@ work-run --mode review [--base ref] [--no-diff] < what-to-review
 work-run --mode extract --provider agy < prompt
 ```
 
-Flags: `--provider p` (default `agy`), `--model m`, `--effort low|medium|high|xhigh`, `--kind k` (default: mode), `--dir path`, `--continue id`, `--timeout s` (default 900), `--fallback p1,p2`, `--force`.
+Flags: `--provider p` (default: see below), `--model m`, `--effort low|medium|high|xhigh`, `--kind k` (default: mode), `--dir path`, `--continue id`, `--timeout s` (default 900), `--fallback p1,p2`, `--force`.
 
 Info commands:
 
@@ -137,7 +151,11 @@ work-run --runs [n]                  # last n run log entries (default 20)
 work-run --probe [provider]          # live {"ok": true} check; updates run log
 ```
 
+Orchestration helpers: `--step NAME` saves `.orchestrate/NAME/brief.md` and `report.md`; `work-run --steps` lists steps with their exit state and check verdict; `echo "pass" | work-run --check NAME` (or `fail: why`) writes `check.md`. `code` mode worktrees are `.worktrees/NAME` on branch `work/NAME`.
+
 Exit codes: `0` ok, `1` failed, `2` usage error, `3` cooling down, blocked, or unavailable. With `--fallback p1,p2`, `quota`, `unavailable`, and `auth` failures automatically try the next provider.
+
+**Which provider by default:** `--provider` > `default` in `$KB_HOME/workers/config.json` (repo override `.kb/workers-config.json`) > the first installed CLI. The same file takes `enabled` (allowed providers) and `fallback` (tried on `quota`/`unavailable`/`auth` when `--fallback` is not given), e.g. `{"enabled": ["claude"], "default": "claude"}` for a Claude-only setup. `kb bootstrap/refresh/extract/docs/map` use the same resolution (`--providers a,b` overrides). `work-run --detect` prints the result.
 
 **Catalog and override:** seeded into `$KB_HOME/workers/catalog.json` on first load. A repo can override or add entries in `.kb/workers.json` (matched by `id`; `{"id": "...", "disabled": true}` disables an entry).
 

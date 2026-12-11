@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-// kb CLI: same store as the MCP server, plus agy-backed bootstrap/refresh/map/extract and global sync.
+// kb CLI: same store as the MCP server, plus provider-backed bootstrap/refresh/map/extract and global sync.
 import {
   renderCallers,
   renderCallees,
