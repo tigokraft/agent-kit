@@ -166,6 +166,17 @@ export const SEED_CATALOG: readonly CatalogEntry[] = [
     concurrency: 2,
   },
   {
+    id: "gemini:default",
+    provider: "gemini",
+    model: "default",
+    cost: "medium",
+    kinds: ["code", "review", "extract", "summarize", "docs", "chore"],
+    priority: 5,
+    strengths: "Gemini CLI as a standalone provider when detected (edits via auto_edit, no shell)",
+    avoid: "Running shell commands/tests",
+    concurrency: 2,
+  },
+  {
     id: "codex:default",
     provider: "codex",
     model: "default",
@@ -290,6 +301,8 @@ export function loadCatalog(repoRoot?: string): LoadedCatalog {
   const warnings: string[] = [];
   const globalFile = catalogPath();
   let entries: CatalogEntry[];
+  /** Providers the existing catalog file mentions at all (enabled or disabled): never backfilled from the seed. */
+  let mentioned: Set<string> | null = null;
 
   if (!existsSync(globalFile)) {
     mkdirSync(dirname(globalFile), { recursive: true });
@@ -301,7 +314,12 @@ export function loadCatalog(repoRoot?: string): LoadedCatalog {
       entries = cloneEntries(SEED_CATALOG);
     } else {
       entries = [];
+      mentioned = new Set();
       for (let i = 0; i < rawList.length; i++) {
+        const rawId = (rawList[i] as { id?: unknown } | null)?.id;
+        const rawProvider = (rawList[i] as { provider?: unknown } | null)?.provider;
+        if (typeof rawProvider === "string") mentioned.add(rawProvider);
+        else if (typeof rawId === "string" && rawId.includes(":")) mentioned.add(rawId.split(":")[0]);
         const res = validateEntry(rawList[i]);
         if (!res.ok) {
           warnings.push(`${globalFile}[${i}]: ${res.reason}`);
@@ -312,6 +330,14 @@ export function loadCatalog(repoRoot?: string): LoadedCatalog {
         if (idx >= 0) entries[idx] = res.entry;
         else entries.push(res.entry);
       }
+    }
+  }
+
+  // A catalog seeded before a provider existed has no entry for it: add that provider's seed entries so a machine
+  // with only that CLI still gets suggestions. Providers the user keeps entries for are never touched.
+  if (mentioned) {
+    for (const e of SEED_CATALOG) {
+      if (!mentioned.has(e.provider)) entries.push(...cloneEntries([e]));
     }
   }
 

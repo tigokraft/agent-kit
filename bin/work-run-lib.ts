@@ -298,6 +298,13 @@ function capsLabel(provider: string): string {
   return on.length ? on.join(" ") : "read-only";
 }
 
+/** The work-run flags that select a catalog entry ("default" models are the provider's own default: no --model). */
+function runFlags(e: { provider: string; model: string; effort?: string }): string {
+  const model = e.model && e.model !== "default" ? ` --model ${e.model}` : "";
+  const effort = e.effort ? ` --effort ${e.effort}` : "";
+  return `--provider ${e.provider}${model}${effort}`;
+}
+
 function formatHealthLabel(h: ProviderHealth): string {
   if (h.state === "cooling") return h.until ? `cooling until ${h.until}` : "cooling";
   if (h.state === "blocked") return h.reason ? `blocked (${collapseSpaces(h.reason)})` : "blocked";
@@ -353,8 +360,11 @@ async function runSuggest(o: WorkOptions): Promise<WorkRunOutput> {
   }
   const idWidth = Math.max(2, ...ranked.map((r) => r.entry.id.length));
   const lines = [
-    `${"ID".padEnd(idWidth)}  SCORE  REASON  [CAPS]`,
-    ...ranked.map((r) => `${r.entry.id.padEnd(idWidth)}  ${String(r.score).padStart(5)}  ${r.reason}  [${capsLabel(r.entry.provider)}]`),
+    `${"ID".padEnd(idWidth)}  SCORE  REASON  [CAPS]  FLAGS`,
+    ...ranked.map(
+      (r) =>
+        `${r.entry.id.padEnd(idWidth)}  ${String(r.score).padStart(5)}  ${r.reason}  [${capsLabel(r.entry.provider)}]  ${runFlags(r.entry)}`,
+    ),
     ...(excludedLine ? [excludedLine] : []),
   ];
   return { code: 0, stdout: lines.join("\n"), stderr: warnings.join("\n") };

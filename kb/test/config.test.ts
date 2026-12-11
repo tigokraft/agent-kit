@@ -101,3 +101,16 @@ describe("work-run provider default", () => {
     }
   });
 });
+
+describe("catalog backfill", () => {
+  test("a catalog seeded before a provider existed gains that provider's entries; disabled ones stay out", async () => {
+    const { catalogPath, loadCatalog, SEED_CATALOG } = await import("../src/workers/catalog.ts");
+    const old = SEED_CATALOG.filter((e) => e.provider === "claude" || e.provider === "copilot");
+    write(catalogPath(), JSON.stringify([...old, { id: "agy:gemini-4-hydrogen-medium", disabled: true }]));
+    const ids = loadCatalog().entries.map((e) => e.id);
+    expect(ids).toContain("gemini:default"); // new provider, backfilled
+    expect(ids).toContain("codex:default");
+    expect(ids.some((i) => i.startsWith("agy:"))).toBe(false); // mentioned (disabled): not resurrected
+    expect(ids.filter((i) => i === "claude:sonnet")).toHaveLength(1);
+  });
+});
