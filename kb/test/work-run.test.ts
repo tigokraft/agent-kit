@@ -478,6 +478,19 @@ describe("work-run CLI logic", () => {
     expect(status).not.toContain(".orchestrate");
   });
 
+  test("--check writes a verdict and --steps lists state from files", async () => {
+    agy.respond(agyOk(DONE));
+    await inRepo(() => run(["--worktree", "wt-chk", "--step", "s2"], "GOAL: x", env));
+    expect((await inRepo(() => run(["--steps"], "", env))).stdout).toContain("s2 · brief · exit 0 · check: unchecked");
+    const bad = await inRepo(() => run(["--check", "s2"], "looks fine", env));
+    expect(bad.code).toBe(2);
+    const ok = await inRepo(() => run(["--check", "s2"], "fail: tests red", env));
+    expect(ok.code).toBe(0);
+    expect(readFileSync(join(sb.repo, ".orchestrate", "s2", "check.md"), "utf8")).toBe("fail: tests red\n");
+    expect((await inRepo(() => run(["--steps"], "", env))).stdout).toContain("check: fail: tests red");
+    expect((await inRepo(() => run(["--check", "nope"], "pass", env))).code).toBe(2);
+  });
+
   test("--step rejects a path-like name", async () => {
     const r = await inRepo(() => run(["--worktree", "w", "--step", "../x"], "GOAL: x", env));
     expect(r.code).toBe(2);

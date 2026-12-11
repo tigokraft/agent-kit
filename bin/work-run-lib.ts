@@ -1,6 +1,6 @@
 // work-run internals: argument parsing, catalog/suggest/runs subcommands, provider dispatch, cool-down and fallback.
 // Kept separate from work-run.ts so tests can drive it without a TTY.
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { resolveRepoRoot } from "../kb/src/store.ts";
 import { allowFromTest } from "../kb/src/workers/allowlist.ts";
@@ -42,6 +42,10 @@ export interface WorkOptions {
   worktree?: string;
   /** Save the brief and the report under <repo>/.orchestrate/<step>/ so any session or provider can resume. */
   step?: string;
+  /** Write the verdict read from stdin ("pass" or "fail: why") to .orchestrate/<check>/check.md. */
+  check?: string;
+  /** List the steps under .orchestrate with their state. */
+  steps: boolean;
   continue?: string;
   timeout: number;
   test?: string;
@@ -76,8 +80,9 @@ const VALUE_FLAGS = new Set([
   "base",
   "suggest",
   "step",
+  "check",
 ]);
-const BOOL_FLAGS = new Set(["force", "no-diff", "detect"]);
+const BOOL_FLAGS = new Set(["force", "no-diff", "detect", "steps"]);
 
 /** Parse CLI arguments for work-run, returning options or `{ error }` for exit code 2. */
 export function parseWorkArgs(args: string[]): WorkOptions | { error: string } {
@@ -126,13 +131,18 @@ export function parseWorkArgs(args: string[]): WorkOptions | { error: string } {
     }
   }
 
+  const check = values.get("check");
+  if (check !== undefined && (!WORKTREE_NAME_RE.test(check) || check.includes(".."))) {
+    return { error: `invalid --check name "${check}"` };
+  }
   const infoModes = [
     bools.has("detect"),
+    bools.has("steps"),
     values.has("suggest"),
     runsLimit !== undefined,
     probeTarget !== undefined,
   ].filter(Boolean).length;
-  if (infoModes > 1) return { error: "--detect, --suggest, --runs, and --probe cannot be combined" };
+  if (infoModes > 1) return { error: "--detect, --steps, --suggest, --runs, and --probe cannot be combined" };
 
   if (typeof probeTarget === "string") {
     try {
@@ -184,7 +194,7 @@ export function parseWorkArgs(args: string[]): WorkOptions | { error: string } {
   }
 
   const worktree = values.get("worktree");
-  if (infoModes === 0 && mode === "code" && !worktree) {
+  if (infoModes === 0 && mode === "code" && !worktree && check === undefined) {
     return { error: "code mode needs --worktree NAME" };
   }
 
@@ -197,6 +207,8 @@ export function parseWorkArgs(args: string[]): WorkOptions | { error: string } {
     dir: values.get("dir"),
     worktree,
     step,
+    check,
+    steps: bools.has("steps"),
     continue: values.get("continue"),
     timeout,
     test: values.get("test"),
@@ -482,6 +494,32 @@ function saveStep(o: WorkOptions, brief: string, out: WorkRunOutput): void {
   writeFileSync(join(dir, "report.md"), body.trimEnd() + "\n");
 }
 
+function listSteps(root: string): WorkRunOutput {
+  const base = join(root, ".orchestrate");
+  if (!existsSync(base)) return { code: 0, stdout: "No steps recorded.", stderr: "" };
+  const lines: string[] = [];
+  for (const name of readdirSync(base).sort()) {
+    const d = join(base, name);
+    if (!statSync(d).isDirectory()) continue;
+    const first = (f: string) => (existsSync(join(d, f)) ? readFileSync(join(d, f), "utf8").split("\n")[0].trim() : "");
+    const report = first("report.md").replace(/^# step [^:]+: /, "") || "no report";
+    const check = first("check.md") || "unchecked";
+    lines.push(`${name} · ${existsSync(join(d, "brief.md")) ? "brief" : "no brief"} · ${report} · check: ${check}`);
+  }
+  return { code: 0, stdout: lines.length ? lines.join("\n") : "No steps recorded.", stderr: "" };
+}
+
+function writeCheck(root: string, step: string, verdict: string): WorkRunOutput {
+  const line = verdict.split("\n")[0].trim();
+  if (!/^(pass|fail: .+)$/.test(line)) {
+    return { code: 2, stdout: "", stderr: 'work-run: verdict must start with "pass" or "fail: <why>"' };
+  }
+  const dir = join(root, ".orchestrate", step);
+  if (!existsSync(dir)) return { code: 2, stdout: "", stderr: `work-run: no step "${step}" (run it with --step ${step} first)` };
+  writeFileSync(join(dir, "check.md"), verdict.trim() + "\n");
+  return { code: 0, stdout: `${step}: check ${line}`, stderr: "" };
+}
+
 /** Execute work-run CLI flow, returning exit code (0 ok, 1 failed, 2 usage, 3 cooling down, blocked, or unavailable) and output. */
 export async function run(
   args: string[],
@@ -514,6 +552,14 @@ async function runInner(
     if (o.suggest !== undefined) return runSuggest(o);
     if (o.runs !== undefined) return runListRuns(o.runs);
     if (o.probe !== undefined) return runProbe(o);
+
+    if (o.steps || o.check !== undefined) {
+      const top = git(o.dir ?? process.cwd(), "rev-parse", "--show-toplevel").stdout.trim();
+      if (!top) return usage("not inside a git repo");
+      if (o.steps) return listSteps(top);
+      if (!brief) return usage("--check needs the verdict on stdin");
+      return writeCheck(top, o.check!, brief);
+    }
 
     if (!brief) return usage("empty brief on stdin");
 
