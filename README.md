@@ -2,6 +2,8 @@
 
 Agent tooling that works with any coding-agent CLI you have (Claude Code, Antigravity `agy`, GitHub Copilot, Gemini CLI, Codex, OpenCode), including just one of them. Built on bun + TypeScript.
 
+![Token savings: 93.9% fewer lookup tokens than a grep-and-read agent, 10 of 10 answers correct](docs/assets/token-savings.svg)
+
 | Part | What it is |
 | --- | --- |
 | `kb/` | Shared AI knowledge base: MCP server (`kb`), `kb` CLI, SessionEnd extraction hook. Saves tokens: agents search the KB before reading files. |
@@ -185,7 +187,14 @@ Exit codes: `0` ok, `1` failed, `2` usage error, `3` cooling down, blocked, or u
 
 ## Benchmark
 
-`bun kb/scripts/bench.ts` measures the token cost of 10 lookup tasks with and without the KB; results and limits in [docs/benchmark.md](docs/benchmark.md).
+`bun kb/scripts/bench.ts` measures the token cost of 10 lookup tasks (definitions, callers, importers, file overviews, concept search) on agent-kit and a 400-file web repo, with and without the KB.
+
+| Compared with | Per task (mean) | Token-weighted |
+| --- | --- | --- |
+| Agent that reads whole files | 97.0% fewer | 98.3% fewer |
+| Agent that greps and reads line ranges | 59.1% fewer | 93.9% fewer |
+
+Where grep is already cheap (few importers, structure of a small file) there is little to save, so the per-task mean is lower than the token-weighted figure. The numbers cover tool output and file reads only; model output and reasoning are not counted, so this is not a cut in total session usage. Method, per-task results and limits: [docs/benchmark.md](docs/benchmark.md). Regenerate the chart above with `bun kb/scripts/bench-svg.ts`.
 
 ## Roadmap
 
