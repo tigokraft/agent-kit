@@ -132,7 +132,7 @@ export const SEED_CATALOG: readonly CatalogEntry[] = [
   {
     id: "claude:sonnet",
     provider: "claude",
-    model: "sonnet",
+    model: "claude-sonnet-5-6",
     effort: "high",
     cost: "expensive",
     kinds: ["code", "test", "debug", "merge", "review"],
@@ -145,7 +145,7 @@ export const SEED_CATALOG: readonly CatalogEntry[] = [
   {
     id: "claude:opus",
     provider: "claude",
-    model: "opus",
+    model: "claude-opus-5-6",
     effort: "xhigh",
     cost: "expensive",
     kinds: ["code", "debug", "review", "merge"],

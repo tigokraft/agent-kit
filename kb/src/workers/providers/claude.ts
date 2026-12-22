@@ -8,8 +8,8 @@ import { DEFAULT_TIMEOUT_S, isEnoent, spawnProcess } from "./spawn.ts";
 const EFFORT_MODEL: Record<Effort, string> = {
   low: "haiku",
   medium: "haiku",
-  high: "sonnet",
-  xhigh: "opus",
+  high: "claude-sonnet-5-6",
+  xhigh: "claude-opus-5-6",
 };
 
 const CLAUDE_CODE_DENY_TOOLS = [
@@ -77,7 +77,7 @@ function attachNote(result: RunResult, note: string | undefined): RunResult {
 function resolveModel(req: RunRequest): string {
   if (req.model) return req.model;
   if (req.effort) return EFFORT_MODEL[req.effort];
-  return req.mode === "extract" ? "haiku" : "sonnet";
+  return req.mode === "extract" ? "haiku" : "claude-sonnet-5-6";
 }
 
 function buildClaudeArgsWithAllow(req: RunRequest, model: string, allowed: string[]): string[] {

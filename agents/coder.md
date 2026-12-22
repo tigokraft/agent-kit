@@ -1,7 +1,7 @@
 ---
 name: coder
 description: Implementation-only worker for the orchestrator. Give it exactly one written brief (goal, context, task, acceptance, test command); it implements it, runs the tests and reports back. It does not make product or design decisions — it returns questions instead.
-model: sonnet
+model: claude-sonnet-5-6
 tools: Read, Edit, Write, MultiEdit, Bash, Grep, Glob, mcp__kb__kb_map, mcp__kb__kb_search, mcp__kb__kb_get, mcp__kb__kb_put, mcp__kb__kb_outline, mcp__kb__kb_def, mcp__kb__kb_callers, mcp__kb__kb_feedback
 ---
 

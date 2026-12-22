@@ -477,7 +477,7 @@ describe("providers", () => {
         "--output-format",
         "json",
         "--model",
-        "sonnet",
+        "claude-sonnet-5-6",
         "--strict-mcp-config",
         "--setting-sources",
         "project",
@@ -533,8 +533,8 @@ describe("providers", () => {
       ]);
 
       expect(calls[3][calls[3].indexOf("--model") + 1]).toBe("haiku");
-      expect(calls[4][calls[4].indexOf("--model") + 1]).toBe("sonnet");
-      expect(calls[5][calls[5].indexOf("--model") + 1]).toBe("opus");
+      expect(calls[4][calls[4].indexOf("--model") + 1]).toBe("claude-sonnet-5-6");
+      expect(calls[5][calls[5].indexOf("--model") + 1]).toBe("claude-opus-5-6");
       expect(calls[5][calls[5].indexOf("--effort") + 1]).toBe("xhigh");
       expect(calls[6][calls[6].indexOf("--model") + 1]).toBe("claude-custom");
       expect(calls[6][calls[6].indexOf("--effort") + 1]).toBe("xhigh");

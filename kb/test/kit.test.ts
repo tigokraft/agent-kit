@@ -17,10 +17,10 @@ test("install.sh is valid bash and every kit path it references exists", () => {
   expect(sh.trimEnd().endsWith('echo "done."')).toBe(true);
 });
 
-test("coder agent frontmatter: sonnet, kb tools, no kb_delete", () => {
+test("coder agent frontmatter: Sonnet 5.6, kb tools, no kb_delete", () => {
   const fm = frontmatter(read("agents/coder.md"));
   expect(fm.name).toBe("coder");
-  expect(fm.model).toBe("sonnet");
+  expect(fm.model).toBe("claude-sonnet-5-6");
   expect(fm.tools).toBe("Read, Edit, Write, MultiEdit, Bash, Grep, Glob, mcp__kb__kb_map, mcp__kb__kb_search, mcp__kb__kb_get, mcp__kb__kb_put, mcp__kb__kb_outline, mcp__kb__kb_def, mcp__kb__kb_callers, mcp__kb__kb_feedback");
   expect(fm.description).toStartWith("Implementation-only worker for the orchestrator.");
   const body = read("agents/coder.md");
