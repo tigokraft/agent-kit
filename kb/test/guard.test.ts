@@ -339,7 +339,8 @@ describe("size limits on a follow-up message", () => {
     writeFileSync(join(dir, "project", S, "subagents", "agent-a-broken.meta.json"), "not json");
     const send = (to: string, message: string) => {
       try {
-        return handle(pre("SendMessage", { to, summary: "next", message }, transcript()), dir);
+        // the hook also gets `content`, a shortened copy of the message
+        return handle(pre("SendMessage", { to, summary: "next", message, content: `${message.slice(0, 40)}…` }, transcript()), dir);
       } catch {
         return null; // an error inside the hook allows the call
       }
