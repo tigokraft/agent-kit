@@ -102,7 +102,7 @@ describe("piece-gate", () => {
     put(".orchestrate/x/brief.md", "x");
     const head = git("rev-parse", "HEAD");
     const r = gate();
-    expect(r.stdout).toBe("GATE pass add\ntests: 3 passed, 1 ignored (need 3)");
+    expect(r.stdout.replace(/\nrecord: .*\.json$/, "")).toBe("GATE pass add\ntests: 3 passed, 1 ignored (need 3)");
     expect(r.code).toBe(0);
     expect(git("rev-parse", "HEAD")).toBe(head);
   });
@@ -179,7 +179,7 @@ describe("piece-gate", () => {
     const r = gate(fakeTests(CARGO_OK), flags);
     expect(r.code).toBe(3);
     expect(r.stdout.split("\n").length).toBe(12);
-    expect(r.stdout).toContain("(+6 more)");
+    expect(r.stdout).toContain("(+7 more)");
     const failed = gate(fakeTests(CARGO_OK), flags, "4");
     expectFail(failed, "tests", "test changed: +1 -1 tests/t0.rs", "more)", "log: ");
   });
