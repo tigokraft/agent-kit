@@ -43,7 +43,7 @@ The orchestrator guard hook only exists in Claude Code. Other CLIs follow the `o
 
 ## Knowledge base
 
-Each repo keeps `.kb/kb.jsonl` (committed); one global KB lives in `~/.kb/global` (a git repo, push it to a private remote to share it). One JSON object per line, sorted by id, keys in this order, empty `tags`/`paths`/`hashes` omitted:
+Each repo keeps `.kb/kb.jsonl` (committed here; a public repo should git-ignore `.kb/` instead, as this one does); one global KB lives in `~/.kb/global` (a git repo, push it to a private remote to share it). One JSON object per line, sorted by id, keys in this order, empty `tags`/`paths`/`hashes` omitted:
 
 ```json
 {"id":"gotcha-x","type":"gotcha","title":"...","tags":["a"],"paths":["src/x.ts"],"hashes":{"src/x.ts":"63afd6b7dd"},"author":"coder","updated":"2026-10-12T10:39:03.795Z","body":"- terse bullets"}
