@@ -12,6 +12,7 @@ Agent tooling that works with any coding-agent CLI you have (Claude Code, Antigr
 | `hooks/orchestrate-guard.ts` | Claude Code hook that keeps the main session from editing files while orchestrator mode is on. |
 | `skills/orchestrate`, `skills/orchestrate-off` | The orchestrator workflow and its user-only off switch. |
 | `agents/coder.md` | Claude Code only: Sonnet subagent, an optional extra delivery path next to `work-run`. |
+| `agents/critic.md` | Claude Code only: read-only Opus design critic the orchestrator consults before briefing code on a technical decision. |
 | `install.sh` | Idempotent installer that wires the above into whichever of the six CLIs are installed. |
 
 ## Install
