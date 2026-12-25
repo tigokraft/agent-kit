@@ -42,6 +42,7 @@ Split the work into self-contained briefs a worker can do with no conversation h
 
 ```
 GOAL: one sentence
+CRITIC: verdict on the design this rests on, or why none was needed
 INPUTS: working files for this run (exact paths) · reference (KB ids, conventions, decisions)
 DO NOT LOAD: what an eager worker would wrongly read (other modules, generated dirs, history)
 TASK: numbered concrete steps
@@ -55,6 +56,15 @@ OUT OF SCOPE: what not to touch
 - Name exact file paths so the worker does not explore. Copy the KB rule into every brief: "before reading a source file call kb_outline/kb_def, then read only the line ranges needed".
 - Walk test before dispatch: could a worker with no memory do this from the brief alone? If it must guess, the brief is not done.
 - Show the plan (brief titles + the provider/model you will route each to) to the user before dispatching anything non-trivial.
+
+## 3b. Critic first (every technical decision)
+
+- Before briefing code on a technical decision, send it to the `critic` agent (Claude Code), or a fresh `work-run --mode review --no-diff` run elsewhere. A technical decision is any choice of design, data model, file format, algorithm, physics model, module boundary or order of work that later code will rest on. Not needed: bug fixes with one clear cause, merges, chores, look-ups, and work that follows a decision already criticised.
+- Give it: the user's words verbatim, the decision, the options you rejected and why, where to look. Do not argue for your choice.
+- Weigh every flaw yourself: accept it and change the design, or reject it with a reason. Critics can be wrong. Product and taste questions go to the user.
+- Record the outcome in the `kb_put` decision entry: what the critic found, what changed, what was rejected and why.
+- Every brief that rests on a design carries one line: `CRITIC: go | changed: <what> | not needed: <why>`.
+- If the user corrects a design, send the corrected design to the critic too before continuing.
 
 ## 4. Route and dispatch
 
