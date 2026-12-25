@@ -8,7 +8,7 @@ Agent tooling that works with any coding-agent CLI you have (Claude Code, Antigr
 | --- | --- |
 | `kb/` | Shared AI knowledge base: MCP server (`kb`), `kb` CLI, SessionEnd extraction hook. Saves tokens: agents search the KB before reading files. |
 | `bin/work-run.ts` | Runs a brief through any worker provider and prints a compact report (`work-run`). `agy-run` is the older agy-only runner. |
-| `bin/piece-gate.ts` | Read-only check that one piece of a split task is done: clean tree, scope, tests and signatures kept, enough tests passed (`piece-gate --help`). |
+| `bin/piece-gate.ts` | Read-only check that one piece of a split task is done: clean tree, scope, signatures kept, enough tests passed; a changed test file is sent to review (`piece-gate --help`). |
 | `hooks/kb-steer.ts` | Claude Code hook that injects a file's outline (from the code index) before it is read whole. Soft: never blocks. |
 | `hooks/orchestrate-guard.ts` | Claude Code hook that keeps the main session from editing files while orchestrator mode is on. |
 | `skills/orchestrate`, `skills/orchestrate-off` | The orchestrator workflow and its user-only off switch. |

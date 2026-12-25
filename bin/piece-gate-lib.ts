@@ -170,24 +170,28 @@ function deletable(line: string, piece: string): boolean {
   );
 }
 
-/** HEAD must equal BASE minus some whole lines that carry this piece's marker and no code. */
-function checkTestFiles(root: string, env: Env, list: Change[], a: GateArgs, marker: RegExp): void {
-  for (const c of list.filter((c) => a.testFiles.includes(c.path))) {
-    if (c.status !== "M" || c.oldMode !== c.newMode) {
-      throw new Fail("test-files", `${c.path}: deleted, added or changed type or mode`);
-    }
-    const before = blobLines(root, env, c.oldMode, c.oldSha);
-    const after = blobLines(root, env, c.newMode, c.newSha);
-    let j = 0;
-    for (const line of before) {
-      if (j < after.length && line === after[j]) j++;
-      else if (!marker.test(line) || !deletable(line, a.piece)) {
-        const diff = [`- ${line}`, ...(j < after.length ? [`+ ${after[j]}`] : [])];
-        throw new Fail("test-files", `${c.path}: only "piece: ${a.piece}" lines without code may be deleted`, diff);
-      }
-    }
-    if (j < after.length) throw new Fail("test-files", `${c.path}: line added`, [`+ ${after[j]}`]);
+/** True when HEAD equals BASE minus some whole lines that carry this piece's marker and no code. */
+function onlyMarkersDeleted(root: string, env: Env, c: Change, piece: string, marker: RegExp): boolean {
+  if (c.status !== "M" || c.oldMode !== c.newMode) return false;
+  const before = blobLines(root, env, c.oldMode, c.oldSha);
+  const after = blobLines(root, env, c.newMode, c.newSha);
+  let j = 0;
+  for (const line of before) {
+    if (j < after.length && line === after[j]) j++;
+    else if (!marker.test(line) || !deletable(line, piece)) return false;
   }
+  return j === after.length;
+}
+
+/** One line for each test file with more than marker deletions: somebody has to read that change. */
+function testChanges(root: string, env: Env, base: string, head: string, list: Change[], a: GateArgs, marker: RegExp): string[] {
+  return list
+    .filter((c) => a.testFiles.includes(c.path) && !onlyMarkersDeleted(root, env, c, a.piece, marker))
+    .map((c) => {
+      const stat = git(root, env, ["diff", "--numstat", "--text", "--no-ext-diff", "--no-textconv", "--no-renames", base, head, "--", c.path]).out;
+      const [added, removed] = stat.split("\t");
+      return `test changed: +${added} -${removed} ${c.path}`;
+    });
 }
 
 /** Compares the signature lines of each file as a multiset, so a move within the file is no change. */
@@ -300,8 +304,8 @@ function cap(lines: string[], max: number): string[] {
   return lines.length <= max ? lines : [...lines.slice(0, max - 1), `(+${lines.length - max + 1} more)`];
 }
 
-function report(piece: string, warnings: string[], tests: string, fail?: Fail): string {
-  const head = [`GATE ${fail ? "fail" : "pass"} ${piece}`];
+function report(piece: string, warnings: string[], changed: string[], tests: string, fail?: Fail): string {
+  const head = [`GATE ${fail ? "fail" : changed.length ? "review" : "pass"} ${piece}`];
   if (fail) head.push(`check: ${fail.check}: ${fail.message}`);
   if (tests) head.push(tests);
   const warn = cap(warnings.map((w) => `warning: ${w}`), 3);
@@ -311,8 +315,10 @@ function report(piece: string, warnings: string[], tests: string, fail?: Fail): 
     head.push(details[0]!, details[details.length - 1]!);
     details = details.slice(1, -1);
   }
-  const room = MAX_LINES - head.length - warn.length;
-  return [...head, ...cap(details, room).map((d) => `  ${d}`), ...warn].map(clean).join("\n");
+  // A failure keeps room for its details; a review has nothing else to show.
+  const tail = cap(changed, fail ? 3 : MAX_LINES - head.length - warn.length);
+  const room = MAX_LINES - head.length - tail.length - warn.length;
+  return [...head, ...cap(details, room).map((d) => `  ${d}`), ...tail, ...warn].map(clean).join("\n");
 }
 
 export function run(argv: string[], cwd: string, env: Env): GateResult {
@@ -325,6 +331,7 @@ export function run(argv: string[], cwd: string, env: Env): GateResult {
     throw e;
   }
   const warnings: string[] = [];
+  let changed: string[] = [];
   try {
     const top = spawnSync("git", ["rev-parse", "--show-toplevel"], { cwd, env: env as NodeJS.ProcessEnv, encoding: "utf8" });
     if (top.status !== 0) return usage("not inside a git work tree");
@@ -339,17 +346,18 @@ export function run(argv: string[], cwd: string, env: Env): GateResult {
     const head = commit("HEAD");
     const marker = new RegExp(`piece: ${a.piece}(?![A-Za-z0-9_-])`);
 
+    // Read first, so that a failure of any later check still names them.
+    const list = changes(root, env, base, head);
+    changed = testChanges(root, env, base, head, list, a, marker);
     checkClean(root, env);
     if (head === base) throw new Fail("scope", "HEAD equals BASE");
-    const list = changes(root, env, base, head);
     checkScope(list, a);
-    checkTestFiles(root, env, list, a, marker);
     checkSignatures(root, env, list, a, warnings);
     checkFinished(root, env, base, head, list, a);
     const tests = checkTests(cwd, env, a);
-    return { code: 0, stdout: report(a.piece, warnings, tests), stderr: "" };
+    return { code: changed.length ? 3 : 0, stdout: report(a.piece, warnings, changed, tests), stderr: "" };
   } catch (e) {
     const fail = e instanceof Fail ? e : new Fail("error", (e as Error).message);
-    return { code: 1, stdout: report(a.piece, warnings, "", fail), stderr: "" };
+    return { code: 1, stdout: report(a.piece, warnings, changed, "", fail), stderr: "" };
   }
 }

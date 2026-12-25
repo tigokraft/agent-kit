@@ -75,6 +75,14 @@ function expectFail(r: ReturnType<typeof gate>, check: string, ...parts: string[
   expect(r.stdout.split("\n").length).toBeLessThanOrEqual(12);
 }
 
+function expectReview(r: ReturnType<typeof gate>, ...changed: string[]): void {
+  const lines = r.stdout.split("\n");
+  expect(lines[0]).toBe("GATE review add");
+  expect(lines.filter((l) => l.startsWith("test changed: "))).toEqual(changed.map((c) => `test changed: ${c}`));
+  expect(lines.length).toBeLessThanOrEqual(12);
+  expect(r.code).toBe(3);
+}
+
 beforeEach(() => {
   const dir = tmp("piece-gate-test-");
   repo = join(dir, "repo");
@@ -126,32 +134,54 @@ describe("piece-gate", () => {
     expectFail(gate(), "scope", "srcx/other.rs");
   });
 
-  test("fails an edited test and shows the line", () => {
-    commit({ "src/lib.rs": DONE, "tests/add.rs": UNIGNORED.replace("fn adds()", "fn adds_nothing()") });
-    expectFail(gate(), "test-files", "- fn adds() {", "+ fn adds_nothing() {");
+  test("asks for review of an edited, weakened or extended test", () => {
+    commit({ "src/lib.rs": DONE, "tests/add.rs": UNIGNORED.replace("add(1, 2), 3", "add(1, 2), add(1, 2)") });
+    expectReview(gate(), "+1 -2 tests/add.rs");
+    commit({ "tests/add.rs": UNIGNORED.replace("add(1, 2), 3);\n", "add(1, 2), 3);\n    assert_eq!(add(0, 0), 0);\n") });
+    expectReview(gate(), "+1 -1 tests/add.rs");
   });
 
-  test("fails a deleted test, whole file or one test", () => {
+  test("asks for review of a deleted test, one test or the whole file", () => {
     commit({ "src/lib.rs": DONE, "tests/add.rs": UNIGNORED.slice(UNIGNORED.indexOf("#[test]", 1)) });
-    expectFail(gate(), "test-files", "fn adds()");
+    expectReview(gate(), "+0 -6 tests/add.rs");
     rmSync(join(repo, "tests/add.rs"));
     commit({});
-    expectFail(gate(), "test-files", "deleted");
+    expectReview(gate(), "+0 -11 tests/add.rs");
   });
 
-  test("fails a weakened assertion and another piece's deleted marker", () => {
-    commit({ "src/lib.rs": DONE, "tests/add.rs": UNIGNORED.replace("add(1, 2), 3", "add(1, 2), add(1, 2)") });
-    expectFail(gate(), "test-files", "- ", "assert_eq!(add(1, 2), 3);");
-    commit({ "tests/add.rs": UNIGNORED.replace('#[ignore = "piece: add-more"]\n', "") });
-    expectFail(gate(), "test-files", "piece: add-more");
+  test("asks for review when another piece's marker is deleted", () => {
+    commit({ "src/lib.rs": DONE, "tests/add.rs": UNIGNORED.replace('#[ignore = "piece: add-more"]\n', "") });
+    expectReview(gate(), "+0 -2 tests/add.rs");
   });
 
-  test("fails a deleted assertion that carries a trailing marker", () => {
+  test("asks for review of a deleted assertion that carries a trailing marker", () => {
     const marked = TESTS.replace("add(1, 2), 3);", "add(1, 2), 3); // piece: add");
     commit({ "tests/add.rs": marked });
     base = git("rev-parse", "HEAD");
     commit({ "src/lib.rs": DONE, "tests/add.rs": UNIGNORED.replace("    assert_eq!(add(1, 2), 3);\n", "") });
-    expectFail(gate(), "test-files", "- ", "// piece: add");
+    expectReview(gate(), "+0 -2 tests/add.rs");
+  });
+
+  test("a changed test does not soften another failure, which still names it", () => {
+    commit({ "src/lib.rs": DONE, "tests/add.rs": UNIGNORED.replace("add(1, 2), 3", "add(1, 2), 4") });
+    const named = "test changed: +1 -2 tests/add.rs";
+    expectFail(gate(fakeTests(CARGO_OK), [], "4"), "tests", "only 3 test(s) passed", named, "log: ");
+    put("src/new.rs", "x");
+    expectFail(gate(), "tree", "src/new.rs", named);
+  });
+
+  test("keeps many changed test files within the line limit", () => {
+    const files = Array.from({ length: 15 }, (_, i) => `tests/t${i}.rs`);
+    commit(Object.fromEntries(files.map((f) => [f, "a\n"])));
+    base = git("rev-parse", "HEAD");
+    commit({ "src/lib.rs": DONE, "tests/add.rs": UNIGNORED, ...Object.fromEntries(files.map((f) => [f, "b\n"])) });
+    const flags = files.flatMap((f) => ["--test-file", f]);
+    const r = gate(fakeTests(CARGO_OK), flags);
+    expect(r.code).toBe(3);
+    expect(r.stdout.split("\n").length).toBe(12);
+    expect(r.stdout).toContain("(+6 more)");
+    const failed = gate(fakeTests(CARGO_OK), flags, "4");
+    expectFail(failed, "tests", "test changed: +1 -1 tests/t0.rs", "more)", "log: ");
   });
 
   test("passes each allowed marker line form", () => {
