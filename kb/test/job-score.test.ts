@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmp, write } from "./helpers.ts";
 
@@ -11,7 +11,8 @@ const rates = (input: number, cache_read: number, w5: number, w1: number, output
 });
 
 /** One logged reply, `minute` minutes into an hour that lies a little in the past. */
-const T0 = Date.now() - 3600_000;
+// The millisecond is never zero: Python drops an all-zero fraction from isoformat().
+const T0 = Math.floor(Date.now() / 1000) * 1000 - 3600_000 + 1;
 const at = (minute: number) => new Date(T0 + minute * 60_000).toISOString();
 function reply(id: string, model: string, minute: number, input: number, read: number, w5: number, w1: number, output: number) {
   const usage = {
@@ -53,6 +54,10 @@ describe("job-score", () => {
       // 0.1M * 10 = 1 dollar
       bbb2: [reply("r3", "m-b", 0, 100_000, 0, 0, 0, 0)],
     });
+    // The session that started the workers, 2 * 1 = 2 dollars; a session without workers is not counted.
+    for (const session of ["session", "other"]) {
+      write(join(w.dir, `logs/p/${session}.jsonl`), JSON.stringify(reply(session, "m-a", 1, 2 * MILLION, 0, 0, 0, 0)) + "\n");
+    }
     expect(w.add("j1", "aaa1", "bbb2").status).toBe(0);
     const r = w.run("report");
     expect(r.status).toBe(0);
@@ -60,6 +65,7 @@ describe("job-score", () => {
     expect(r.stdout).toContain("m-a  input 1000000  cache-read 2000000  write-5m 3000000  write-1h 4000000  output 5000000");
     expect(r.stdout).toContain("m-b  input 100000  cache-read 0");
     expect(r.stdout).toContain("code: 1 jobs, too few jobs to compare");
+    expect(r.stdout).toContain("orchestrator's own session; 1 that started these workers, last 7d: cost $2.0000");
   });
 
   test("an agent in two jobs is split by its shares, and shares over 1 are refused", () => {
@@ -91,6 +97,12 @@ describe("job-score", () => {
     });
     // weighted: 45 + 1.25*20 + 2*7 + 0.1*600 + 5*6
     expect(agent.weighted).toBe(174);
+    // Cache reads weigh 0.1 of input, on Sonnet and Opus 5.6 0.05.
+    for (const [model, weighted] of [["claude-haiku-5-5", 100], ["claude-sonnet-5-6", 50], ["claude-opus-5-6", 50]] as const) {
+      const one = world({ ccc3: [reply("r4", model, 0, 0, 1000, 0, 0, 0)] });
+      const u = spawnSync("python3", [join(BIN, "claude-usage"), "--root", one.env.JOB_SCORE_LOGS, "--json", "--agent", "ccc3"], { encoding: "utf8" });
+      expect(JSON.parse(u.stdout)[0].weighted).toBe(weighted);
+    }
     expect(agent.parts.map((p: any) => [p.part, p.input, p.output, p.replies])).toEqual([[1, 40, 3, 2], [2, 5, 3, 1]]);
   });
 
@@ -108,14 +120,74 @@ describe("job-score", () => {
   });
 
   test("a missing price is an error, not zero", () => {
-    const w = world({ aaa1: [reply("r1", "m-new", 0, 1234, 0, 0, 0, 0)] });
+    const whole = rates(1, 1, 1, 1, 1);
+    const empty = { source: null, date: null, input: null, cache_read: null, cache_write_5m: null, cache_write_1h: null, output: null };
+    // Price of m-new: absent, all null, one null, one null in the long tier.
+    for (const price of [undefined, empty, { ...whole, output: null }, { ...whole, long: { ...whole, input: null } }]) {
+      const w = world({
+        aaa1: [reply("r1", "m-new", 0, 1234, 0, 0, 0, 0)],
+        bbb2: [reply("r2", "m-a", 0, MILLION, 0, 0, 0, 0)],
+      });
+      write(w.prices, JSON.stringify({ models: { "m-a": rates(1, 1, 1, 1, 1), "m-new": price } }));
+      // A job that mixes a priced and an unpriced model has no price either: no partial sum.
+      expect(w.add("j1", "aaa1", "bbb2").status).toBe(0);
+      const r = w.run("report");
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain("no price for m-new");
+      expect(r.stderr).not.toContain("no price for m-a");
+      expect(r.stdout).toContain("j1  code  cost no price");
+      expect(r.stdout).toContain("m-new  input 1234");
+      expect(r.stdout).not.toContain("$");
+    }
+  });
+
+  test("a job that took a whole worker does not take what it was resumed for later", () => {
+    const first = reply("r1", "m-a", 0, MILLION, 0, 0, 0, 0);
+    const w = world({ aaa1: [first] });
     expect(w.add("j1", "aaa1").status).toBe(0);
+    const later = [first, resume, reply("r2", "m-a", 2, 3 * MILLION, 0, 0, 0, 0)];
+    write(join(w.dir, "logs/p/session/subagents/agent-aaa1.jsonl"), later.map((l) => JSON.stringify(l)).join("\n") + "\n");
+    const before = w.run("report").stdout;
+    expect(before).toContain("j1  code  cost $1.0000");
+    expect(before).toContain("aaa1  coder  cost $3.0000  only part 2");
+    expect(w.add("j2", "aaa1").stderr).toContain("over 1");
+    expect(w.add("j2", "aaa1:2").status).toBe(0);
+    expect(w.run("report").stdout).toContain("j2  code  cost $3.0000");
+  });
+
+  test("a job whose log is deleted has an unknown cost, and the report fails", () => {
+    const w = world({ aaa1: [reply("r1", "m-a", 0, MILLION, 0, 0, 0, 0)], bbb2: [reply("r2", "m-a", 0, MILLION, 0, 0, 0, 0)] });
+    expect(w.add("j1", "aaa1", "bbb2").status).toBe(0);
+    rmSync(join(w.dir, "logs/p/session/subagents/agent-bbb2.jsonl"));
     const r = w.run("report");
     expect(r.status).toBe(1);
-    expect(r.stderr).toContain("no price for m-new");
-    expect(r.stdout).toContain("j1  code  cost no price");
-    expect(r.stdout).toContain("m-new  input 1234");
-    expect(r.stdout).not.toContain("$0.0000");
+    expect(r.stdout).toContain("j1  code  cost unknown");
+    expect(r.stderr).toContain("no log for agent bbb2");
+  });
+
+  test("a Haiku request over 100,000 prompt tokens pays the long price, one at 100,000 does not", () => {
+    // Prompt = input + cache read + both writes: exactly 100,000, then 100,001. Each request is priced on its own.
+    const w = world({
+      aaa1: [
+        reply("r1", "claude-haiku-5-5", 0, 1000, 90_000, 4000, 5000, MILLION),
+        reply("r2", "claude-haiku-5-5", 1, 1001, 90_000, 4000, 5000, MILLION),
+      ],
+    });
+    w.env.JOB_SCORE_PRICES = join(BIN, "job-score-prices.json");
+    expect(w.add("j1", "aaa1").status).toBe(0);
+    // (1000*0.10 + 90000*0.01 + 4000*0.125 + 5000*0.20 + 1e6*0.50) / 1e6 = 0.5025
+    // (1001*0.50 + 90000*0.05 + 4000*0.625 + 5000*1 + 1e6*2.50) / 1e6 = 2.5125005
+    expect(w.run("report").stdout).toContain("j1  code  cost $3.0150");
+  });
+
+  test("the price file has cache writes at 1.25 and 2 times the input price", () => {
+    const { models } = JSON.parse(readFileSync(join(BIN, "job-score-prices.json"), "utf8"));
+    const tiers = Object.values<any>(models).flatMap((m) => [m, ...(m.long ? [m.long] : [])]);
+    expect(tiers).toHaveLength(4);
+    for (const t of tiers) {
+      expect(t.cache_write_5m).toBeCloseTo(1.25 * t.input, 10);
+      expect(t.cache_write_1h).toBeCloseTo(2 * t.input, 10);
+    }
   });
 
   test("repeated log lines of one reply are counted once", () => {
