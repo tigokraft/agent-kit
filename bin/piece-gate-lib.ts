@@ -13,6 +13,8 @@ export interface GateArgs {
   /** Whole-branch mode: no piece, scope, marker-deletion or signature checks. */
   suite: boolean;
   knownFailing: string[];
+  /** Files whose marker and unfinished lines --suite counts instead of failing on. */
+  ignoreMarkers: string[];
   /** "suite" in whole-branch mode. */
   piece: string;
   base: string;
@@ -26,7 +28,7 @@ export interface GateArgs {
 
 const USAGE =
   "usage: piece-gate --piece NAME --base REF --allow PATH [--allow PATH...] [--test-file PATH...] --tests N [--unfinished REGEX] [--signature REGEX] -- TEST COMMAND\n" +
-  "       piece-gate --suite --base REF --tests N [--known-failing NAME...] -- TEST COMMAND";
+  "       piece-gate --suite --base REF --tests N [--known-failing NAME...] [--ignore-markers PATH...] -- TEST COMMAND";
 const UNFINISHED = /\b(?:todo|unimplemented)!\(/;
 const SIGNATURE = /^\s*(?:pub(?:\([^)]*\))? |export )/;
 const MAX_LINES = 12;
@@ -65,6 +67,7 @@ export function parseGateArgs(argv: string[]): GateArgs {
   const allow: string[] = [];
   const testFiles: string[] = [];
   const knownFailing: string[] = [];
+  const ignoreMarkers: string[] = [];
   let suite = false;
   for (let i = 0; i < split; i++) {
     const flag = argv[i]!;
@@ -72,23 +75,27 @@ export function parseGateArgs(argv: string[]): GateArgs {
       suite = true;
       continue;
     }
-    if (!["--piece", "--base", "--allow", "--test-file", "--tests", "--unfinished", "--signature", "--known-failing"].includes(flag)) {
+    if (!["--piece", "--base", "--allow", "--test-file", "--tests", "--unfinished", "--signature", "--known-failing", "--ignore-markers"].includes(flag)) {
       throw new UsageError(`unknown argument: ${flag}`);
     }
     const value = i + 1 < split ? argv[++i]! : "";
     if (!value) throw new UsageError(`${flag} needs a value`);
     if (flag === "--allow") allow.push(repoPath(value));
     else if (flag === "--test-file") testFiles.push(repoPath(value));
+    else if (flag === "--ignore-markers") ignoreMarkers.push(repoPath(value));
     else if (flag === "--known-failing") {
       knownFailing.push(value);
       while (i + 1 < split && !argv[i + 1]!.startsWith("--")) knownFailing.push(argv[++i]!);
     } else if (one.has(flag)) throw new UsageError(`${flag} given twice`);
     else one.set(flag, value);
   }
-  for (const flag of suite ? ["--piece", "--allow", "--test-file", "--unfinished", "--signature"] : ["--known-failing"]) {
-    const given = flag === "--allow" ? allow.length : flag === "--test-file" ? testFiles.length : flag === "--known-failing" ? knownFailing.length : one.has(flag);
-    if (given) throw new UsageError(`${flag} ${suite ? "cannot be used with" : "needs"} --suite`);
-  }
+  const given = [...one.keys(), ...(allow.length ? ["--allow"] : []), ...(testFiles.length ? ["--test-file"] : [])];
+  if (knownFailing.length) given.push("--known-failing");
+  if (ignoreMarkers.length) given.push("--ignore-markers");
+  const wrong = given.find((f) =>
+    suite ? ["--piece", "--allow", "--test-file", "--unfinished", "--signature"].includes(f) : ["--known-failing", "--ignore-markers"].includes(f),
+  );
+  if (wrong) throw new UsageError(`${wrong} ${suite ? "cannot be used with" : "needs"} --suite`);
   const need = (flag: string) => {
     const v = one.get(flag);
     if (v === undefined) throw new UsageError(`${flag} is required`);
@@ -106,6 +113,7 @@ export function parseGateArgs(argv: string[]): GateArgs {
   return {
     suite,
     knownFailing: [...new Set(knownFailing)],
+    ignoreMarkers: [...new Set(ignoreMarkers)],
     piece,
     base,
     allow,
@@ -255,19 +263,29 @@ function checkFinished(root: string, env: Env, base: string, head: string, list:
   if (todo.length) throw new Fail("finished", `${todo.length} unfinished line(s) added`, todo);
 }
 
-/** Whole-branch mode: no piece marker and no unfinished line in any tracked file of HEAD. */
-function checkWholeTree(root: string, env: Env, head: string): void {
+/**
+ * Whole-branch mode: no piece marker and no unfinished line in any tracked file of HEAD.
+ * Those in an --ignore-markers file are counted into `listed` instead.
+ */
+function checkWholeTree(root: string, env: Env, head: string, ignore: string[], listed: string[]): string[] {
   const found = git(root, env, ["grep", "-n", "-z", "-I", "--no-color", "-E", "piece: [A-Za-z0-9_-]|(todo|unimplemented)!\\(", head, "--"], [0, 1]);
   const hits: string[] = [];
+  const ignored = new Map(ignore.map((p) => [p, 0]));
   for (const line of found.out.split("\n")) {
     const [name, number, ...text] = line.split("\0");
     if (!number) continue;
     const path = name!.slice(head.length + 1);
     const content = text.join("\0");
     if (path.startsWith(".kb/")) continue;
-    if (/piece: [A-Za-z0-9_-]/.test(content) || UNFINISHED.test(content)) hits.push(`${path}:${number}: ${content.trim()}`);
+    if (!/piece: [A-Za-z0-9_-]/.test(content) && !UNFINISHED.test(content)) continue;
+    const count = ignored.get(path);
+    if (count === undefined) hits.push(`${path}:${number}: ${content.trim()}`);
+    else ignored.set(path, count + 1);
   }
+  const counted = [...ignored].map(([path, n]) => `ignored ${n} marker lines in ${path}`);
+  listed.push(...counted);
   if (hits.length) throw new Fail("finished", `${hits.length} piece marker or unfinished line(s) in tracked files`, hits);
+  return counted;
 }
 
 export interface TestCount {
@@ -324,6 +342,7 @@ export interface GateRecord {
   ignored: number | null;
   failed_tests: string[] | null;
   known_failures: string[] | null;
+  ignored_markers: string[] | null;
   changed_tests: string[] | null;
   started: string;
   finished: string;
@@ -461,8 +480,8 @@ function cap(lines: string[], max: number): string[] {
   return lines.length <= max ? lines : [...lines.slice(0, max - 1), `(+${lines.length - max + 1} more)`];
 }
 
-/** At most MAX_LINES lines, except that no known failure is ever left out. The record path is the last one. */
-function report(title: string, warnings: string[], changed: string[], tests: string, known: string[], record: string, fail?: Fail): string {
+/** At most MAX_LINES lines, except that no `listed` line (known failure, ignored markers) is ever left out. The record path is the last one. */
+function report(title: string, warnings: string[], changed: string[], tests: string, listed: string[], record: string, fail?: Fail): string {
   const head = [title];
   if (fail) head.push(`check: ${fail.check}: ${fail.message}`);
   if (tests) head.push(tests);
@@ -476,8 +495,8 @@ function report(title: string, warnings: string[], changed: string[], tests: str
   }
   // A failure keeps room for its details; a review has nothing else to show.
   const tail = cap(changed, fail ? 3 : max - head.length - warn.length);
-  const room = max - head.length - tail.length - warn.length;
-  const lines = [...head, ...known, ...cap(details, room).map((d) => `  ${d}`), ...tail, ...warn].map(clean);
+  const room = Math.max(1, max - head.length - tail.length - warn.length);
+  const lines = [...head, ...listed, ...cap(details, room).map((d) => `  ${d}`), ...tail, ...warn].map(clean);
   // Not shortened: a cut path leads nowhere.
   if (record) lines.push(oneLine(`record: ${record}`));
   return lines.join("\n");
@@ -497,7 +516,7 @@ export function run(argv: string[], cwd: string, env: Env): GateResult {
   const warnings: string[] = [];
   let changed: string[] = [];
   let tests = "";
-  let known: string[] = [];
+  const listed: string[] = [];
   let fail: Fail | undefined;
   let dir = "";
   const record: GateRecord = {
@@ -518,6 +537,7 @@ export function run(argv: string[], cwd: string, env: Env): GateResult {
     ignored: null,
     failed_tests: null,
     known_failures: null,
+    ignored_markers: null,
     changed_tests: null,
     started,
     finished: "",
@@ -544,8 +564,12 @@ export function run(argv: string[], cwd: string, env: Env): GateResult {
     record.tree = tree;
 
     if (a.suite) {
+      for (const f of a.ignoreMarkers) {
+        const entries = git(root, env, ["ls-tree", "-z", head, "--", f]).out.split("\0");
+        if (!entries.some((e) => e.includes(" blob ") && e.endsWith(`\t${f}`))) return usage(`--ignore-markers is not a tracked file: ${f}`);
+      }
       checkClean(root, env);
-      checkWholeTree(root, env, head);
+      record.ignored_markers = checkWholeTree(root, env, head, a.ignoreMarkers, listed);
     } else {
       const marker = new RegExp(`piece: ${a.piece}(?![A-Za-z0-9_-])`);
       // Read first, so that a failure of any later check still names them.
@@ -570,7 +594,7 @@ export function run(argv: string[], cwd: string, env: Env): GateResult {
     }
     checkRemote(ran.output, tree);
     if (a.knownFailing.length) {
-      known = knownLines(ran.output, a, record);
+      listed.push(...knownLines(ran.output, a, record));
       record.known_failures = a.knownFailing.filter((n) => record.failed_tests!.includes(n));
     }
     judgeTests(ran, a, record);
@@ -603,5 +627,5 @@ export function run(argv: string[], cwd: string, env: Env): GateResult {
   }
   const code = fail ? 1 : a.knownFailing.length ? 4 : changed.length ? 3 : 0;
   const title = fail || !a.knownFailing.length ? `GATE ${fail ? "fail" : changed.length ? "review" : "pass"} ${a.piece}` : `GATE ${withKnown}`;
-  return { code, stdout: report(title, warnings, changed, tests, known, path, fail), stderr: "" };
+  return { code, stdout: report(title, warnings, changed, tests, listed, path, fail), stderr: "" };
 }

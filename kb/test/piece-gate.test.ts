@@ -525,6 +525,22 @@ describe("piece-gate --suite", () => {
     expect(without("(fail) t::old\n 2 pass\n 1 fail\n", 1).code).toBe(4);
   });
 
+  test("counts instead of failing the markers and unfinished lines of --ignore-markers files", () => {
+    commit({ "docs/x.md": "// piece: a\ntext\nunimplemented!()\n", "docs/y.md": "// piece: b\n" });
+    const ignore = (...paths: string[]) =>
+      run(["--suite", "--base", base, "--tests", "2", ...paths.flatMap((p) => ["--ignore-markers", p]), "--", ...fakeTests(CARGO_OK)], repo, process.env);
+    const r = ignore("docs/x.md", "docs/y.md");
+    const lines = ["ignored 2 marker lines in docs/x.md", "ignored 1 marker lines in docs/y.md"];
+    expect(r.code).toBe(0);
+    expect(r.stdout.split("\n").slice(2, 4)).toEqual(lines);
+    expect(recordOf(r).ignored_markers).toEqual(lines);
+    const partly = ignore("docs/x.md");
+    suiteFails(partly, "finished", "docs/y.md:1:", lines[0]!);
+    expect(partly.stdout).not.toContain("docs/x.md:1:");
+    put("untracked.md", "x");
+    for (const path of ["docs", "docs/", ".", "untracked.md", "docs/*.md", "nope"]) expect(ignore(path).code).toBe(2);
+  });
+
   test("exits 2 on flags that do not belong to the mode", () => {
     const ok = ["--suite", "--base", base, "--tests", "1"];
     const piece = ["--piece", "add", "--base", base, "--allow", "src", "--tests", "1"];
@@ -536,6 +552,7 @@ describe("piece-gate --suite", () => {
       [...ok, "--unfinished", "x"],
       [...ok, "--known-failing"],
       [...piece, "--known-failing", "t::old"],
+      [...piece, "--ignore-markers", "src/lib.rs"],
     ]) {
       expect(run([...flags, "--", "true"], repo, process.env).code).toBe(2);
     }
