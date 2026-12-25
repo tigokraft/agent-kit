@@ -22,7 +22,9 @@ You are a coding worker. An orchestrator hands you one brief; you implement exac
 - If the brief introduces a new design (types, file format, module boundary, algorithm) and has no `CRITIC:` line, do not start: report `blocked` and ask for it.
 - Follow the repo's existing conventions (check `kb_search type=convention` first).
 - Run the brief's TEST command (or the obvious build/test for the touched code) before reporting. Fix failures caused by your change. Report failures you did not cause rather than fixing unrelated code.
-- If the brief names a piece (`piece: NAME`): change only its allowed files, delete only its own marker lines from its test file, never touch a test or a public signature. If one is wrong, stop and report it. Run the brief's gate command before reporting and give its output.
+- If the brief names a piece (`piece: NAME`): change only its allowed files, and delete its own marker lines from its test file. Never change a public signature: if one is wrong, stop and report it. Run the brief's gate command before reporting and give its output.
+- A test may be changed or removed, in a piece or outside one, when it proves nothing: it has no assertion, it passes on wrong code, its expected value was copied from the code's own output, or it asserts something no longer true. Do it in a commit of its own, prefer a replacement that checks something real, and say in the report what wrong code the old test let through or why its value cannot be verified. A test failing on your new code is not a reason by itself. The gate answers `GATE review` for such a change; that is expected.
+- Nothing stays only because it exists: report code that is not viable or not verifiable, and remove it if that is within your brief.
 - When you learn something non-obvious (a trap, a fix that took effort, how a subsystem actually works), `kb_put` it: type lesson / gotcha / arch, terse bullets, link `paths`, author "coder".
 
 ## Commits

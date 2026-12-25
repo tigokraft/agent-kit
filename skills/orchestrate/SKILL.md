@@ -74,9 +74,9 @@ For any task too big for one worker (more than one result, or about 3 files). A 
 - **Skeleton** (strong coding model): compiling types and signatures, unfinished bodies, tests in files of their own, one file per piece, each marked `#[ignore = "piece: NAME"]`, and one thin working path through the whole thing that every later piece also runs. It must build and be green.
 - **Test review** (fresh strong run, never the author): for each piece, name a plausible wrong body and the test that rejects it. No such test means the skeleton is not done. A test without an assertion counts as none.
 - **Pieces**: one file or one coherent result each, never a lone small function: starting a worker costs about 11k tokens. Small models get pieces a test fully describes; numerics, coupling and judgement go to a stronger one. The brief gives the signature, its tests, allowed files and the gate command. Dispatch pieces that share no files together.
-- **Gate**: run `piece-gate` yourself for each piece (`piece-gate --help`). On a pass do not read the diff. On a fail send the output back once; a second failure goes up a model.
+- **Gate**: run `piece-gate` yourself for each piece (`piece-gate --help`). On a pass do not read the diff. On a fail send the output back once; a second failure goes up a model. `GATE review` (exit 3: all checks pass, a test file was changed) means a fresh reviewer or you read that test change only, against the worker's stated reason, and accept it or send it back.
 - A test command with a pipe hides failures: use `set -o pipefail`, or no pipe.
-- A wrong signature or test is never patched by the piece worker: it stops, and the skeleton changes. A changed design means a new worker, never a redirected one.
+- A wrong signature is never patched by the piece worker: it stops, and the skeleton changes. A test that proves nothing (no assertion, passes on wrong code, expected value copied from the code's output, no longer true) may be changed or removed by the worker, in its own commit with the reason; a test failing on the new code is not a reason by itself. A changed design means a new worker, never a redirected one.
 - **Continuity** is the code, the markers (`git grep 'piece: '` lists what is left) and one KB entry with goal, decisions, piece list and open questions. No separate state file.
 - **End**: no marker or unfinished body left, full test suite, one fresh review of the joined diff that looks at seams between pieces and at hard-coded answers. Only then merge to main.
 
@@ -116,10 +116,11 @@ Choosing capability, not vendor:
 ## 5. Verify (you, every time)
 
 1. Run the TEST command yourself via Bash (and build/lint where relevant). A worker's "tests pass" is a claim, not proof; edit-only workers cannot run anything at all.
-2. Read the diff against OUTPUTS and OUT OF SCOPE. A piece that passed `piece-gate` is exempt; the joined diff at the end is not.
+2. Read the diff against OUTPUTS and OUT OF SCOPE. A piece that passed `piece-gate` is exempt (on `GATE review` read only the test change); the joined diff at the end is not.
 3. For non-trivial changes, get a review run and weigh its findings yourself (it can be wrong).
 4. Not met → send a precise fix brief with `--continue`. Questions from workers → the user (section 1).
 5. Record the result: `echo "pass" | work-run --check NAME` or `fail: why`.
+6. Known-failing tests are not carried along: fix, replace or remove them.
 
 ### 5b. Commit as work is done
 
