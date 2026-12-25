@@ -454,6 +454,9 @@ describe("new tests written inside a worker", () => {
       [heredoc("gh pr comment 1 --body-file - <<'EOF'", code20), false],
       [heredoc("patch -p1 <<'EOF'", diff(15, 0)), true],
       [`${heredoc("cat > new.test.ts <<'EOF'", tests(15))}\n&& git commit -m "$(cat <<'EOF'\nfix\nEOF\n)"`, true],
+      [`git commit -m "$(cat <<'EOF'\n${code20}\nEOF\n)" && cat > a.test.ts <<'E2'\n${tests(15)}\nE2`, true],
+      [`git commit -m "$(cat <<'EOF'\n${code20}\nEOF\n)" && cat > notes.md <<'E2'\nharmless text\nE2`, false],
+      [`gh pr create --body "$(cat <<'EOF'\n${code20}\nEOF\n)"`, false],
     ];
     cases.forEach(([command, over], i) => {
       agentFiles(`b${i}`, "coder", "SIZE: tests=3 files=1");

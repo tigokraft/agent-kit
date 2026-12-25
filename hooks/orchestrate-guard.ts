@@ -217,10 +217,11 @@ function shellTests(command: string, cwd: string): number {
   if (!heredocs.length) return 0;
   const targets = heredocTargets(text, cwd);
   let total = 0;
-  heredocs.forEach(({ body }, i) => {
-    // The tokenizer cannot see a heredoc inside `"$(...)"`; a git commit message is never code, otherwise count as before.
-    const unseen = /\bgit\b[^\n;|&]*\bcommit\b/.test(command) ? "other" : "code";
-    const to = targets[i] ?? { kind: unseen as "other" | "code" };
+  let k = 0;
+  heredocs.forEach(({ header, body }) => {
+    // A heredoc inside a quoted substitution (`"$(cat <<'EOF'`) is a message, not code: the tokenizer does not see it and it takes no target.
+    if (/"\$\([^"]*<</.test(header)) return;
+    const to = targets[k++] ?? { kind: "code" as const }; // no target found: count as before
     let added: number;
     if (to.kind === "file") {
       const f = to.to.file;
