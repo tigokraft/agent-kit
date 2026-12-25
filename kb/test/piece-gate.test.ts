@@ -146,6 +146,35 @@ describe("piece-gate", () => {
     expectFail(gate(), "test-files", "piece: add-more");
   });
 
+  test("fails a deleted assertion that carries a trailing marker", () => {
+    const marked = TESTS.replace("add(1, 2), 3);", "add(1, 2), 3); // piece: add");
+    commit({ "tests/add.rs": marked });
+    base = git("rev-parse", "HEAD");
+    commit({ "src/lib.rs": DONE, "tests/add.rs": UNIGNORED.replace("    assert_eq!(add(1, 2), 3);\n", "") });
+    expectFail(gate(), "test-files", "- ", "// piece: add");
+  });
+
+  test("passes each allowed marker line form", () => {
+    for (const line of ['  #[ignore = "piece: add"]', "// piece: add", "  /* piece: add */", "  true || // piece: add"]) {
+      commit({ "src/lib.rs": LIB, "tests/add.rs": `${line}\n${UNIGNORED}` });
+      base = git("rev-parse", "HEAD");
+      commit({ "src/lib.rs": DONE, "tests/add.rs": UNIGNORED });
+      expect(gate().stdout).toStartWith("GATE pass add");
+    }
+  });
+
+  test("ignores markers quoted in .kb", () => {
+    commit({ "src/lib.rs": DONE, "tests/add.rs": UNIGNORED, ".kb/kb.jsonl": "piece: add\n" });
+    expect(gate(fakeTests(CARGO_OK), ["--allow", ".kb"]).code).toBe(0);
+  });
+
+  test("fails a changed pub(...) signature", () => {
+    commit({ "src/lib.rs": `${LIB}pub(crate) fn helper() {}\n` });
+    base = git("rev-parse", "HEAD");
+    commit({ "src/lib.rs": `${DONE}pub(crate) fn helper(x: u32) {}\n`, "tests/add.rs": UNIGNORED });
+    expectFail(gate(), "signatures", "src/lib.rs: pub(crate) fn helper() {}");
+  });
+
   test("fails a changed or removed signature", () => {
     commit({ "src/lib.rs": DONE.replace("pub fn add(a: u32,", "pub fn add(a: u64,"), "tests/add.rs": UNIGNORED });
     expectFail(gate(), "signatures", "src/lib.rs: pub fn add(a: u32, b: u32) -> u32 {", "warning: new signature");

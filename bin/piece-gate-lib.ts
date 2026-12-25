@@ -23,7 +23,7 @@ export interface GateArgs {
 const USAGE =
   "usage: piece-gate --piece NAME --base REF --allow PATH [--allow PATH...] [--test-file PATH...] --tests N [--unfinished REGEX] [--signature REGEX] -- TEST COMMAND";
 const UNFINISHED = /\b(?:todo|unimplemented)!\(/;
-const SIGNATURE = /^\s*(?:pub |export )/;
+const SIGNATURE = /^\s*(?:pub(?:\([^)]*\))? |export )/;
 const MAX_LINES = 12;
 const MAX_WIDTH = 200;
 
@@ -161,7 +161,16 @@ function checkScope(list: Change[], a: GateArgs): void {
   if (out.length) throw new Fail("scope", `${out.length} file(s) outside --allow`, out);
 }
 
-/** HEAD must equal BASE minus some whole lines that carry this piece's marker. */
+/** Marker lines that hold no code: a Rust ignore attribute, a comment, or bun's `true ||` inside skipIf. */
+function deletable(line: string, piece: string): boolean {
+  return (
+    new RegExp(`^\\s*#\\[ignore\\s*=\\s*"piece: ${piece}"\\]\\s*$`).test(line) ||
+    /^\s*(?:\/\/.*|\/\*(?:(?!\*\/).)*\*\/\s*)$/.test(line) ||
+    new RegExp(`^\\s*true \\|\\| // piece: ${piece}\\s*$`).test(line)
+  );
+}
+
+/** HEAD must equal BASE minus some whole lines that carry this piece's marker and no code. */
 function checkTestFiles(root: string, env: Env, list: Change[], a: GateArgs, marker: RegExp): void {
   for (const c of list.filter((c) => a.testFiles.includes(c.path))) {
     if (c.status !== "M" || c.oldMode !== c.newMode) {
@@ -172,9 +181,9 @@ function checkTestFiles(root: string, env: Env, list: Change[], a: GateArgs, mar
     let j = 0;
     for (const line of before) {
       if (j < after.length && line === after[j]) j++;
-      else if (!marker.test(line)) {
+      else if (!marker.test(line) || !deletable(line, a.piece)) {
         const diff = [`- ${line}`, ...(j < after.length ? [`+ ${after[j]}`] : [])];
-        throw new Fail("test-files", `${c.path}: only "piece: ${a.piece}" lines may be deleted`, diff);
+        throw new Fail("test-files", `${c.path}: only "piece: ${a.piece}" lines without code may be deleted`, diff);
       }
     }
     if (j < after.length) throw new Fail("test-files", `${c.path}: line added`, [`+ ${after[j]}`]);
@@ -200,8 +209,13 @@ function checkSignatures(root: string, env: Env, list: Change[], a: GateArgs, wa
 
 function checkFinished(root: string, env: Env, base: string, head: string, list: Change[], a: GateArgs): void {
   const found = git(root, env, ["grep", "-n", "-I", "--no-color", "-E", `piece: ${a.piece}([^A-Za-z0-9_-]|$)`, head, "--"], [0, 1]);
-  if (found.code === 0) {
-    const hits = found.out.split("\n").filter(Boolean).map((l) => l.slice(head.length + 1));
+  // The knowledge base may quote markers.
+  const hits = found.out
+    .split("\n")
+    .filter(Boolean)
+    .map((l) => l.slice(head.length + 1))
+    .filter((l) => !l.startsWith(".kb/"));
+  if (hits.length) {
     throw new Fail("finished", `"piece: ${a.piece}" still in ${hits.length} line(s)`, hits);
   }
   const todo: string[] = [];
