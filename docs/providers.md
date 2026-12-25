@@ -22,7 +22,7 @@ Nothing special is needed: the chain has one entry. Differences to expect:
 
 - No cheaper model to hand slices to, so the gain is context isolation and a fresh, read-only reviewer (run reviews with `--mode review`, never in the conversation that wrote the code).
 - No `--fallback`: quota or auth failures stop the run (exit 1 or 3); wait out the 30-minute cool-down or `--probe`.
-- Edit-only providers (agy, gemini) cannot run the `--test` command: the orchestrator runs tests itself. A shell-capable one (claude, copilot) runs the allowlisted test command inside the worktree.
+- Edit-only providers (agy, gemini) cannot run the `--test` command: a worker or the verifier runs the tests; the orchestrator reads the record. A shell-capable one (claude, copilot) runs the allowlisted test command inside the worktree.
 - Providers without `resume` (codex, opencode) cannot `--continue`; send a fresh, smaller brief instead.
 
 ## Capabilities
