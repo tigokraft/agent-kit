@@ -50,7 +50,7 @@ Each brief is a contract a worker can do with no conversation history:
 GOAL: one sentence
 CRITIC: go | changed: <what> | not needed: <why>   (the design this rests on)
 SIZE: tests=N files=M   (N = new tests; `tests=0` for research and docs)
-INPUTS: working files for this run (exact paths) · reference (KB ids, conventions, decisions)
+INPUTS (for a typist: READ): working files for this run (exact paths) · reference (KB ids, conventions, decisions)
 DO NOT LOAD: what an eager worker would wrongly read (other modules, generated dirs, history)
 TASK: numbered concrete steps
 OUTPUTS: files created or changed, exact paths
