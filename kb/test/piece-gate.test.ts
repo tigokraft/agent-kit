@@ -356,8 +356,24 @@ describe("piece-gate record", () => {
 
   test("that cannot be written fails the gate", () => {
     commit({ "src/lib.rs": DONE, "tests/add.rs": UNIGNORED });
-    writeFileSync(join(repo, ".git", "gate"), "not a directory");
-    expect(gate().code).toBe(1);
+    // The test command takes the record's name while the log is being written, so only the record write fails.
+    const taken = actingTests(`const fs = require("node:fs");
+      for (const f of fs.readdirSync(".git/gate")) if (f.endsWith(".log")) fs.writeFileSync(".git/gate/" + f.replace(/log$/, "json"), "x");`);
+    const r = gate(taken);
+    expectFail(r, "record", "cannot write the record", "tests: 3 passed");
+    expect(r.stdout).not.toContain("record: /");
+  });
+
+  test("goes to the common git dir from a linked worktree and survives its removal", () => {
+    commit({ "src/lib.rs": DONE, "tests/add.rs": UNIGNORED });
+    const linked = join(dirname(repo), "linked");
+    git("worktree", "add", "-q", "--detach", linked, "HEAD");
+    const r = run(["--piece", "add", "--base", base, "--allow", "src", "--test-file", "tests/add.rs", "--tests", "3", "--", ...fakeTests(CARGO_OK)], linked, process.env);
+    expect(r.code).toBe(0);
+    git("worktree", "remove", "--force", linked);
+    const record = recordOf(r);
+    expect(record.worktree).toBe(linked);
+    expect(record.log_sha256).toBe(sha256(record.log));
   });
 });
 
@@ -418,6 +434,13 @@ describe("piece-gate --suite", () => {
     suiteFails(suite(), "finished", "docs/x.md:1: // piece: other", "src/later.rs:1:");
     put("src/new.rs", "x");
     suiteFails(suite(), "tree", "src/new.rs");
+  });
+
+  test("fails a marker that was already in BASE", () => {
+    commit({ "docs/old.md": "// piece: old\n" });
+    base = git("rev-parse", "HEAD");
+    commit({ "other.txt": "x\n" });
+    suiteFails(suite(), "finished", "docs/old.md:1: // piece: old");
   });
 
   test("still fails a failing test or too few tests without --known-failing", () => {
