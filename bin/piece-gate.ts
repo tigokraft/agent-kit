@@ -9,7 +9,8 @@
 // A --test-file may lose "piece: NAME" lines that hold no code. Any other change to it (edit, addition, deletion) is not
 // a failure but needs a reviewer: the result is "GATE review" with the file and its added/removed line counts.
 // --suite checks a whole branch: no scope or signature check; any "piece: x" or todo!/unimplemented! line in a tracked
-// file outside .kb/ fails, except in an --ignore-markers file (one tracked file each), where they are counted. Only the --known-failing tests may fail; run cargo with --no-fail-fast.
+// file outside .kb/ fails, except in an --ignore-markers file (one tracked file each), where they are counted.
+// Only the --known-failing tests may fail; cargo then needs --no-fail-fast.
 // --tests reads the output of cargo test and bun test; no count found is a failure.
 // Every pass, review and fail writes <git common dir>/gate/<time>-<piece>.json, with the test log beside it.
 // Exit codes: 0 pass, no test changed · 1 fail · 2 usage error · 3 review: all checks pass, tests changed
@@ -21,7 +22,7 @@ const args = process.argv.slice(2);
 const own = args.includes("--") ? args.slice(0, args.indexOf("--")) : args;
 
 if (own.includes("--help") || own.includes("-h")) {
-  console.log(readFileSync(import.meta.path, "utf8").split("\n").slice(1, 16).join("\n"));
+  console.log(readFileSync(import.meta.path, "utf8").split("\n").slice(1, 17).join("\n"));
   process.exit(2);
 }
 
