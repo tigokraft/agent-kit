@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { createHash } from "node:crypto";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { join, posix } from "node:path";
 
 export interface GateResult {
@@ -10,6 +10,10 @@ export interface GateResult {
 }
 
 export interface GateArgs {
+  /** Whole-branch mode: no piece, scope, marker-deletion or signature checks. */
+  suite: boolean;
+  knownFailing: string[];
+  /** "suite" in whole-branch mode. */
   piece: string;
   base: string;
   allow: string[];
@@ -21,7 +25,8 @@ export interface GateArgs {
 }
 
 const USAGE =
-  "usage: piece-gate --piece NAME --base REF --allow PATH [--allow PATH...] [--test-file PATH...] --tests N [--unfinished REGEX] [--signature REGEX] -- TEST COMMAND";
+  "usage: piece-gate --piece NAME --base REF --allow PATH [--allow PATH...] [--test-file PATH...] --tests N [--unfinished REGEX] [--signature REGEX] -- TEST COMMAND\n" +
+  "       piece-gate --suite --base REF --tests N [--known-failing NAME...] -- TEST COMMAND";
 const UNFINISHED = /\b(?:todo|unimplemented)!\(/;
 const SIGNATURE = /^\s*(?:pub(?:\([^)]*\))? |export )/;
 const MAX_LINES = 12;
@@ -59,33 +64,48 @@ export function parseGateArgs(argv: string[]): GateArgs {
   const one = new Map<string, string>();
   const allow: string[] = [];
   const testFiles: string[] = [];
-  for (let i = 0; i < split; i += 2) {
+  const knownFailing: string[] = [];
+  let suite = false;
+  for (let i = 0; i < split; i++) {
     const flag = argv[i]!;
-    const value = i + 1 < split ? argv[i + 1]! : "";
-    if (!["--piece", "--base", "--allow", "--test-file", "--tests", "--unfinished", "--signature"].includes(flag)) {
+    if (flag === "--suite") {
+      suite = true;
+      continue;
+    }
+    if (!["--piece", "--base", "--allow", "--test-file", "--tests", "--unfinished", "--signature", "--known-failing"].includes(flag)) {
       throw new UsageError(`unknown argument: ${flag}`);
     }
+    const value = i + 1 < split ? argv[++i]! : "";
     if (!value) throw new UsageError(`${flag} needs a value`);
     if (flag === "--allow") allow.push(repoPath(value));
     else if (flag === "--test-file") testFiles.push(repoPath(value));
-    else if (one.has(flag)) throw new UsageError(`${flag} given twice`);
+    else if (flag === "--known-failing") {
+      knownFailing.push(value);
+      while (i + 1 < split && !argv[i + 1]!.startsWith("--")) knownFailing.push(argv[++i]!);
+    } else if (one.has(flag)) throw new UsageError(`${flag} given twice`);
     else one.set(flag, value);
+  }
+  for (const flag of suite ? ["--piece", "--allow", "--test-file", "--unfinished", "--signature"] : ["--known-failing"]) {
+    const given = flag === "--allow" ? allow.length : flag === "--test-file" ? testFiles.length : flag === "--known-failing" ? knownFailing.length : one.has(flag);
+    if (given) throw new UsageError(`${flag} ${suite ? "cannot be used with" : "needs"} --suite`);
   }
   const need = (flag: string) => {
     const v = one.get(flag);
     if (v === undefined) throw new UsageError(`${flag} is required`);
     return v;
   };
-  const piece = need("--piece");
+  const piece = suite ? "suite" : need("--piece");
   if (!/^[A-Za-z0-9_-]+$/.test(piece)) throw new UsageError("--piece may only hold letters, digits, - and _");
   const base = need("--base");
   if (base.startsWith("-")) throw new UsageError(`invalid --base: ${base}`);
   const tests = need("--tests");
   if (!/^[1-9]\d*$/.test(tests)) throw new UsageError("--tests must be a whole number, 1 or more");
-  if (!allow.length) throw new UsageError("--allow is required");
+  if (!suite && !allow.length) throw new UsageError("--allow is required");
   const unfinished = one.get("--unfinished");
   const signature = one.get("--signature");
   return {
+    suite,
+    knownFailing: [...new Set(knownFailing)],
     piece,
     base,
     allow,
@@ -235,6 +255,21 @@ function checkFinished(root: string, env: Env, base: string, head: string, list:
   if (todo.length) throw new Fail("finished", `${todo.length} unfinished line(s) added`, todo);
 }
 
+/** Whole-branch mode: no piece marker and no unfinished line in any tracked file of HEAD. */
+function checkWholeTree(root: string, env: Env, head: string): void {
+  const found = git(root, env, ["grep", "-n", "-z", "-I", "--no-color", "-E", "piece: [A-Za-z0-9_-]|(todo|unimplemented)!\\(", head, "--"], [0, 1]);
+  const hits: string[] = [];
+  for (const line of found.out.split("\n")) {
+    const [name, number, ...text] = line.split("\0");
+    if (!number) continue;
+    const path = name!.slice(head.length + 1);
+    const content = text.join("\0");
+    if (path.startsWith(".kb/")) continue;
+    if (/piece: [A-Za-z0-9_-]/.test(content) || UNFINISHED.test(content)) hits.push(`${path}:${number}: ${content.trim()}`);
+  }
+  if (hits.length) throw new Fail("finished", `${hits.length} piece marker or unfinished line(s) in tracked files`, hits);
+}
+
 export interface TestCount {
   found: boolean;
   passed: number;
@@ -245,7 +280,7 @@ export interface TestCount {
 
 /** Reads cargo and bun test summaries, summed over every one in the output. */
 export function countTests(output: string): TestCount {
-  const text = output.replace(/\x1b\[[0-9;]*m/g, "").replace(/\r/g, "");
+  const text = plain(output);
   const t: TestCount = { found: false, passed: 0, failed: 0, ignored: 0, names: [] };
   for (const m of text.matchAll(/^test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored/gm)) {
     t.found = true;
@@ -268,34 +303,136 @@ export function countTests(output: string): TestCount {
   return t;
 }
 
-function checkTests(cwd: string, env: Env, a: GateArgs): string {
-  const dir = mkdtempSync(join(tmpdir(), "piece-gate-"));
-  const log = join(dir, "test.log");
-  const fd = openSync(log, "w");
+const plain = (output: string) => output.replace(/\x1b\[[0-9;]*m/g, "").replace(/\r/g, "");
+
+/** What `<git common dir>/gate/*.json` holds. The test fields stay null when the run stops before the tests. */
+export interface GateRecord {
+  result: "pass" | "review" | "pass with known failures" | "fail";
+  check: string | null;
+  reason: string | null;
+  piece: string | null;
+  base: string | null;
+  head: string | null;
+  tree: string | null;
+  worktree: string;
+  args: string[];
+  command: string[] | null;
+  exit_code: number | null;
+  signal: string | null;
+  passed: number | null;
+  failed: number | null;
+  ignored: number | null;
+  failed_tests: string[] | null;
+  known_failures: string[] | null;
+  changed_tests: string[] | null;
+  started: string;
+  finished: string;
+  log: string | null;
+  log_sha256: string | null;
+}
+
+/** Creates `<dir>/<stem><ext>` without overwriting anything, adding -2, -3, ... to the stem if needed. */
+function create(dir: string, stem: string, ext: string): { path: string; fd: number } {
+  mkdirSync(dir, { recursive: true });
+  for (let n = 1; ; n++) {
+    const base = join(dir, n === 1 ? stem : `${stem}-${n}`);
+    // A log and its record share a stem, so a new log must not take the stem of an older record.
+    if (ext === ".log" && existsSync(`${base}.json`)) continue;
+    try {
+      return { path: `${base}${ext}`, fd: openSync(`${base}${ext}`, "wx") };
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+    }
+  }
+}
+
+/** Runs the test command into a log beside the record and fills the record's test fields. */
+function runTests(cwd: string, env: Env, a: GateArgs, dir: string, stem: string, record: GateRecord): { output: string; error?: Error } {
+  const log = create(dir, stem, ".log");
   const [bin, ...args] = a.command as [string, ...string[]];
   const r = spawnSync(bin, args, {
     cwd,
     env: { ...env, NO_COLOR: "1", FORCE_COLOR: "0", CARGO_TERM_COLOR: "never" } as NodeJS.ProcessEnv,
-    stdio: ["ignore", fd, fd],
+    stdio: ["ignore", log.fd, log.fd],
   });
-  closeSync(fd);
-  const t = countTests(readFileSync(log, "utf8"));
-  const summary = t.found ? `tests: ${t.passed} passed, ${t.ignored} ignored (need ${a.tests})` : `tests: no count found (need ${a.tests})`;
-  let reason = "";
-  if (r.error) reason = `cannot run ${bin}: ${r.error.message}`;
-  else if (r.status !== 0) reason = `test command ${r.signal ? `killed by ${r.signal}` : `exited ${r.status}`}`;
-  else if (!t.found) reason = "no test count in the output (cargo or bun)";
-  else if (t.failed > 0) reason = `${t.failed} test(s) failed`;
-  else if (t.passed < a.tests) reason = `only ${t.passed} test(s) passed, need ${a.tests}`;
-  if (!reason) {
-    rmSync(dir, { recursive: true, force: true });
-    return summary;
-  }
-  throw new Fail("tests", reason, [summary, ...t.names.map((n) => `failed: ${n}`), `log: ${log}`]);
+  closeSync(log.fd);
+  const bytes = readFileSync(log.path);
+  const output = bytes.toString("utf8");
+  const t = countTests(output);
+  Object.assign(record, {
+    command: a.command,
+    exit_code: r.status,
+    signal: r.signal,
+    passed: t.found ? t.passed : null,
+    failed: t.found ? t.failed : null,
+    ignored: t.found ? t.ignored : null,
+    failed_tests: t.names,
+    log: log.path,
+    log_sha256: createHash("sha256").update(bytes).digest("hex"),
+  });
+  return { output, error: r.error };
 }
 
+/** A `REMOTE name=NAME tree=HASH` line says which tree the tests saw; it has to be HEAD's. */
+function checkRemote(output: string, tree: string): void {
+  const other = [...plain(output).matchAll(/^REMOTE name=.* tree=(\S*)$/gm)].filter((m) => m[1] !== tree).map((m) => m[0]);
+  if (other.length) throw new Fail("remote", "the tests ran on another tree than HEAD", [...new Set(other)]);
+}
+
+function summary(a: GateArgs, record: GateRecord): string {
+  return record.passed === null
+    ? `tests: no count found (need ${a.tests})`
+    : `tests: ${record.passed} passed, ${record.ignored} ignored (need ${a.tests})`;
+}
+
+/**
+ * Why the run's failures cannot all be put down to --known-failing, or "" if they can.
+ * The exit code is not 0 when a test fails, so the counts and names have to carry the verdict.
+ */
+function unexplained(output: string, a: GateArgs, record: GateRecord): string {
+  const text = plain(output);
+  const names = record.failed_tests!;
+  const other = names.filter((n) => !a.knownFailing.includes(n));
+  if (other.length) return `${other.length} failed test(s) not in --known-failing`;
+  if (names.length !== record.failed) return `${record.failed} test(s) failed but ${names.length} named`;
+  const started = text.match(/^running \d+ tests?$/gm)?.length ?? 0;
+  if (started > (text.match(/^test result: /gm)?.length ?? 0)) return "a test binary started and gave no result";
+  if (/^ *[1-9]\d* errors?$/m.test(text)) return "the test run reports errors outside the tests";
+  return "";
+}
+
+function judgeTests(run: { output: string; error?: Error }, a: GateArgs, record: GateRecord): void {
+  const { exit_code: code, signal, failed, passed } = record;
+  const known = a.knownFailing.length > 0 && !!failed;
+  let reason = "";
+  if (run.error) reason = `cannot run ${a.command[0]}: ${run.error.message}`;
+  // 124 and up: timeout, command not run, killed, lost ssh connection.
+  else if (signal || (code !== 0 && (!known || code! >= 124))) reason = `test command ${signal ? `killed by ${signal}` : `exited ${code}`}`;
+  else if (passed === null) reason = "no test count in the output (cargo or bun)";
+  else if (known) reason = unexplained(run.output, a, record);
+  else if (failed! > 0) reason = `${failed} test(s) failed`;
+  if (!reason && passed! < a.tests) reason = `only ${passed} test(s) passed, need ${a.tests}`;
+  if (!reason) return;
+  const names = record.failed_tests!.filter((n) => !a.knownFailing.includes(n));
+  throw new Fail("tests", reason, [summary(a, record), ...names.map((n) => `failed: ${n}`), `log: ${record.log}`]);
+}
+
+/** Every known failure that failed, and every one that did not. */
+function knownLines(output: string, a: GateArgs, record: GateRecord): string[] {
+  const text = plain(output);
+  const passed = new Set([
+    ...[...text.matchAll(/^test (.+) \.\.\. ok$/gm)].map((m) => m[1]!),
+    ...[...text.matchAll(/^\(pass\) (.+?)(?: \[[\d.]+ ?[mu]?s\])?$/gm)].map((m) => m[1]!),
+  ]);
+  return a.knownFailing.map((n) => {
+    if (record.failed_tests!.includes(n)) return `known failure: ${n}`;
+    return passed.has(n) ? `known failing test passed: ${n}` : `known failing test did not fail (passed or not run): ${n}`;
+  });
+}
+
+const oneLine = (s: string) => s.replace(/[\x00-\x1f\x7f]/g, " ");
 const clean = (s: string) => {
-  const one = s.replace(/[\x00-\x1f\x7f]/g, " ");
+  const one = oneLine(s);
   return one.length > MAX_WIDTH ? `${one.slice(0, MAX_WIDTH - 3)}...` : one;
 };
 
@@ -304,11 +441,13 @@ function cap(lines: string[], max: number): string[] {
   return lines.length <= max ? lines : [...lines.slice(0, max - 1), `(+${lines.length - max + 1} more)`];
 }
 
-function report(piece: string, warnings: string[], changed: string[], tests: string, fail?: Fail): string {
-  const head = [`GATE ${fail ? "fail" : changed.length ? "review" : "pass"} ${piece}`];
+/** At most MAX_LINES lines, except that no known failure is ever left out. The record path is the last one. */
+function report(title: string, warnings: string[], changed: string[], tests: string, known: string[], record: string, fail?: Fail): string {
+  const head = [title];
   if (fail) head.push(`check: ${fail.check}: ${fail.message}`);
   if (tests) head.push(tests);
-  const warn = cap(warnings.map((w) => `warning: ${w}`), 3);
+  const max = MAX_LINES - (record ? 1 : 0);
+  const warn = cap(warnings.map((w) => `warning: ${w}`), fail ? 2 : 3);
   let details = fail?.details ?? [];
   // The summary and log path of a test failure always survive the cap.
   if (fail?.check === "tests") {
@@ -316,9 +455,12 @@ function report(piece: string, warnings: string[], changed: string[], tests: str
     details = details.slice(1, -1);
   }
   // A failure keeps room for its details; a review has nothing else to show.
-  const tail = cap(changed, fail ? 3 : MAX_LINES - head.length - warn.length);
-  const room = MAX_LINES - head.length - tail.length - warn.length;
-  return [...head, ...cap(details, room).map((d) => `  ${d}`), ...tail, ...warn].map(clean).join("\n");
+  const tail = cap(changed, fail ? 3 : max - head.length - warn.length);
+  const room = max - head.length - tail.length - warn.length;
+  const lines = [...head, ...known, ...cap(details, room).map((d) => `  ${d}`), ...tail, ...warn].map(clean);
+  // Not shortened: a cut path leads nowhere.
+  if (record) lines.push(oneLine(`record: ${record}`));
+  return lines.join("\n");
 }
 
 export function run(argv: string[], cwd: string, env: Env): GateResult {
@@ -330,34 +472,115 @@ export function run(argv: string[], cwd: string, env: Env): GateResult {
     if (e instanceof UsageError) return usage(e.message);
     throw e;
   }
+  const started = new Date().toISOString();
+  const stem = `${started.replace(/[-:]/g, "")}-${a.piece}`;
   const warnings: string[] = [];
   let changed: string[] = [];
+  let tests = "";
+  let known: string[] = [];
+  let fail: Fail | undefined;
+  let dir = "";
+  const record: GateRecord = {
+    result: "fail",
+    check: null,
+    reason: null,
+    piece: a.suite ? null : a.piece,
+    base: null,
+    head: null,
+    tree: null,
+    worktree: "",
+    args: argv,
+    command: null,
+    exit_code: null,
+    signal: null,
+    passed: null,
+    failed: null,
+    ignored: null,
+    failed_tests: null,
+    known_failures: null,
+    changed_tests: null,
+    started,
+    finished: "",
+    log: null,
+    log_sha256: null,
+  };
   try {
     const top = spawnSync("git", ["rev-parse", "--show-toplevel"], { cwd, env: env as NodeJS.ProcessEnv, encoding: "utf8" });
     if (top.status !== 0) return usage("not inside a git work tree");
     const root = top.stdout.replace(/\n$/, "");
+    record.worktree = root;
+    dir = join(git(root, env, ["rev-parse", "--path-format=absolute", "--git-common-dir"]).out.replace(/\n$/, ""), "gate");
     const commit = (ref: string) => git(root, env, ["rev-parse", "--verify", "--quiet", "--end-of-options", `${ref}^{commit}`], [0, 1]).out.trim();
     const base = commit(a.base);
     if (!base) return usage(`unknown --base: ${a.base}`);
+    record.base = base;
     // A mistyped test file would otherwise count as an ordinary, editable file.
     for (const f of a.testFiles) {
       if (!git(root, env, ["ls-tree", "-z", base, "--", f]).out.includes(" blob ")) return usage(`--test-file is not a file in BASE: ${f}`);
     }
     const head = commit("HEAD");
-    const marker = new RegExp(`piece: ${a.piece}(?![A-Za-z0-9_-])`);
+    const tree = git(root, env, ["rev-parse", "--verify", `${head}^{tree}`]).out.trim();
+    record.head = head;
+    record.tree = tree;
 
-    // Read first, so that a failure of any later check still names them.
-    const list = changes(root, env, base, head);
-    changed = testChanges(root, env, base, head, list, a, marker);
-    checkClean(root, env);
-    if (head === base) throw new Fail("scope", "HEAD equals BASE");
-    checkScope(list, a);
-    checkSignatures(root, env, list, a, warnings);
-    checkFinished(root, env, base, head, list, a);
-    const tests = checkTests(cwd, env, a);
-    return { code: changed.length ? 3 : 0, stdout: report(a.piece, warnings, changed, tests), stderr: "" };
+    if (a.suite) {
+      checkClean(root, env);
+      checkWholeTree(root, env, head);
+    } else {
+      const marker = new RegExp(`piece: ${a.piece}(?![A-Za-z0-9_-])`);
+      // Read first, so that a failure of any later check still names them.
+      const list = changes(root, env, base, head);
+      changed = testChanges(root, env, base, head, list, a, marker);
+      record.changed_tests = changed;
+      checkClean(root, env);
+      if (head === base) throw new Fail("scope", "HEAD equals BASE");
+      checkScope(list, a);
+      checkSignatures(root, env, list, a, warnings);
+      checkFinished(root, env, base, head, list, a);
+    }
+
+    const ran = runTests(cwd, env, a, dir, stem, record);
+    // The results only count for the commit that was checked before them.
+    try {
+      if (commit("HEAD") !== head) throw new Fail("recheck", "HEAD moved");
+      checkClean(root, env);
+    } catch (e) {
+      const why = e as Fail;
+      throw new Fail("recheck", "tree changed during the run", why.details?.length ? why.details : [why.message]);
+    }
+    checkRemote(ran.output, tree);
+    if (a.knownFailing.length) {
+      known = knownLines(ran.output, a, record);
+      record.known_failures = a.knownFailing.filter((n) => record.failed_tests!.includes(n));
+    }
+    judgeTests(ran, a, record);
+    tests = summary(a, record);
   } catch (e) {
-    const fail = e instanceof Fail ? e : new Fail("error", (e as Error).message);
-    return { code: 1, stdout: report(a.piece, warnings, changed, "", fail), stderr: "" };
+    fail = e instanceof Fail ? e : new Fail("error", (e as Error).message);
   }
+
+  record.result = fail ? "fail" : a.knownFailing.length ? "pass with known failures" : changed.length ? "review" : "pass";
+  record.check = fail?.check ?? null;
+  record.reason = fail?.message ?? null;
+  record.finished = new Date().toISOString();
+  let path = "";
+  try {
+    if (!dir) throw new Error("no git common dir");
+    if (record.log) {
+      path = record.log.replace(/\.log$/, ".json");
+      writeFileSync(path, `${JSON.stringify(record, null, 2)}\n`, { flag: "wx" });
+    } else {
+      const file = create(dir, stem, ".json");
+      path = file.path;
+      writeFileSync(file.fd, `${JSON.stringify(record, null, 2)}\n`);
+      closeSync(file.fd);
+    }
+  } catch (e) {
+    // No pass without a record of it.
+    path = "";
+    fail ??= new Fail("record", `cannot write the record: ${(e as Error).message}`);
+  }
+  const code = fail ? 1 : a.knownFailing.length ? 4 : changed.length ? 3 : 0;
+  const title = fail || !a.knownFailing.length ? `GATE ${fail ? "fail" : changed.length ? "review" : "pass"} ${a.piece}` : "GATE pass with known failures";
+  return { code, stdout: report(title, warnings, changed, tests, known, path, fail), stderr: "" };
 }
