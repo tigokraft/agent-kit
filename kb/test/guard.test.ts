@@ -323,20 +323,20 @@ describe("size limits on a new worker", () => {
 
 /** A session log folder as Claude Code writes it: agent-ID.meta.json and agent-ID.jsonl under <session>/subagents. */
 function agentFiles(id: string, agentType: string, firstPrompt = "") {
-  const logs = join(dir, S, "subagents");
+  const logs = join(dir, "project", S, "subagents");
   mkdirSync(logs, { recursive: true });
   writeFileSync(join(logs, `agent-${id}.meta.json`), JSON.stringify({ agentType }));
   const lines = [{ type: "attachment" }, { type: "user", message: { content: firstPrompt } }, { type: "user", isMeta: true, message: { content: "SPLIT: no, not the brief" } }];
   writeFileSync(join(logs, `agent-${id}.jsonl`), lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
 }
-const transcript = () => ({ transcript_path: join(dir, `${S}.jsonl`) });
+const transcript = () => ({ transcript_path: join(dir, "project", `${S}.jsonl`) });
 
 describe("size limits on a follow-up message", () => {
   test("long messages to workers need a size line, and a size line is held to the limits", () => {
     turnOn();
     for (const type of ["coder", "typist", "general-purpose", "planner"]) agentFiles(`a-${type}`, type);
     agentFiles("a-broken", "coder");
-    writeFileSync(join(dir, S, "subagents", "agent-a-broken.meta.json"), "not json");
+    writeFileSync(join(dir, "project", S, "subagents", "agent-a-broken.meta.json"), "not json");
     const send = (to: string, message: string) => {
       try {
         return handle(pre("SendMessage", { to, summary: "next", message }, transcript()), dir);
