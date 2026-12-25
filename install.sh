@@ -88,7 +88,7 @@ if has claude; then
   add_hook UserPromptSubmit "" hooks/orchestrate-guard.ts
   add_hook PostToolUse "Skill" hooks/orchestrate-guard.ts
   # PreToolUse needs its own entry; add_hook dedupes by script name per event, so this is safe to re-run.
-  add_hook PreToolUse "Edit|Write|MultiEdit|NotebookEdit|Bash" hooks/orchestrate-guard.ts
+  add_hook PreToolUse "Edit|Write|MultiEdit|NotebookEdit|Bash|Agent|SendMessage" hooks/orchestrate-guard.ts
   # Soft steering: outline of an indexed file before it is read whole. Never blocks; "compact" clears what was shown.
   add_hook PreToolUse "Read|Grep|Bash" hooks/kb-steer.ts
   add_hook SessionStart "compact" hooks/kb-steer.ts

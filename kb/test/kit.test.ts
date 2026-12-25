@@ -11,7 +11,7 @@ test("install.sh is valid bash and every kit path it references exists", () => {
   expect(spawnSync("bash", ["-n", join(kit, "install.sh")]).status).toBe(0);
   const sh = read("install.sh");
   for (const m of sh.matchAll(/\$KIT\/([\w./-]+\.ts)/g)) expect(existsSync(join(kit, m[1]))).toBe(true);
-  expect(sh).toContain('add_hook PreToolUse "Edit|Write|MultiEdit|NotebookEdit|Bash" hooks/orchestrate-guard.ts');
+  expect(sh).toContain('add_hook PreToolUse "Edit|Write|MultiEdit|NotebookEdit|Bash|Agent|SendMessage" hooks/orchestrate-guard.ts');
   expect(sh).toContain('add_hook PostToolUse "Skill" hooks/orchestrate-guard.ts');
   expect(sh).toContain("add_hook SessionEnd \"\" kb/src/hook-session-end.ts");
   expect(sh.trimEnd().endsWith('echo "done."')).toBe(true);
