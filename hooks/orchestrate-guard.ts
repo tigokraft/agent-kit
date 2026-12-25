@@ -5,9 +5,10 @@
 //                        the user typed `/orchestrate-off`        -> mode OFF for this session
 //   PreToolUse           Edit|Write|MultiEdit|NotebookEdit|Bash   -> deny file writes in the MAIN session
 //                        Agent|SendMessage                        -> deny worker jobs over the size limits
-// Hook input carries agent_id only when the call happens inside a subagent.
+//   PreToolUse in a coder or typist          Edit|Write|MultiEdit     -> deny the call that writes too many new tests
+// Hook input carries agent_id only when the call happens inside a subagent; subagents are otherwise unaffected.
 // State: ~/.kb/state/orchestrate/<session_id> holds an ISO timestamp while the mode is on.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, posix } from "node:path";
 
@@ -60,6 +61,8 @@ export const LIMITS = {
   typistFiles: 1,
   /** A follow-up message longer than this is a new job and needs a SIZE line. */
   messageChars: 1000,
+  /** How much of a worker's log is read to find its brief. */
+  logHeadBytes: 4_000_000,
 };
 
 type Worker = keyof typeof LIMITS.refuseTestsAt;
@@ -133,6 +136,68 @@ function checkMessage(input: HookInput, dir: string): string | null {
   const problem = sizeProblem(type, message);
   if (problem) return problem;
   logSplit(type, message, t.summary, dir);
+  return null;
+}
+
+// ---- new tests written inside a worker ----------------------------------------------------------
+
+const TEST_MARKER = /^[ \t]*(#\[test\]|test\(|it\()/gm;
+const countTests = (text: unknown) => (typeof text === "string" ? (text.match(TEST_MARKER)?.length ?? 0) : 0);
+
+/** New test markers this call would add; moved or rewritten tests cancel out within one call. */
+function newTests(tool: string, t: Record<string, unknown>): number {
+  let before = 0;
+  let after = 0;
+  if (tool === "Write") {
+    const file = String(t.file_path);
+    before = existsSync(file) ? countTests(readFileSync(file, "utf8")) : 0;
+    after = countTests(t.content);
+  } else if (tool === "Edit" || tool === "MultiEdit") {
+    for (const e of (tool === "Edit" ? [t] : t.edits) as Record<string, unknown>[]) {
+      before += countTests(e.old_string);
+      after += countTests(e.new_string);
+    }
+  }
+  return Math.max(0, after - before);
+}
+
+/** The worker's brief: the first user line of its own log, or null when it cannot be found. */
+function workerBrief(input: HookInput): string | null {
+  const logs = subagentsDir(input);
+  if (!logs) return null;
+  const fd = openSync(join(logs, `agent-${input.agent_id}.jsonl`), "r");
+  const buf = Buffer.alloc(LIMITS.logHeadBytes);
+  let head: string;
+  try {
+    head = buf.toString("utf8", 0, readSync(fd, buf, 0, buf.length, 0));
+  } finally {
+    closeSync(fd);
+  }
+  for (const line of head.split("\n")) {
+    const entry = JSON.parse(line);
+    if (entry.type !== "user" || entry.isMeta) continue;
+    const content = entry.message.content;
+    return typeof content === "string" ? content : content.map((c: { text?: string }) => c.text ?? "").join("\n");
+  }
+  return null;
+}
+
+/** Add up a worker's new tests per agent_id and refuse the call that reaches its limit. */
+function checkWorkerTests(input: HookInput, dir: string): string | null {
+  const type = input.agent_type;
+  if ((type !== "coder" && type !== "typist") || !/^[\w.-]+$/.test(`${input.agent_id}`)) return null;
+  const added = newTests(input.tool_name ?? "", input.tool_input ?? {});
+  if (!added) return null;
+  const file = join(dir, "tests", `${input.session_id}.${input.agent_id}`);
+  const total = added + (existsSync(file) ? readFileSync(file, "utf8").split("\n").reduce((sum, n) => sum + Number(n), 0) : 0);
+  const at = LIMITS.refuseTestsAt[type];
+  if (total >= at) {
+    const brief = workerBrief(input);
+    if (brief !== null && !(type === "coder" && SPLIT.test(brief)))
+      return `This call would bring your new tests to ${total}, and a ${type} stops before ${at}. Commit what you have, then return the rest as a list.`;
+  }
+  mkdirSync(dirname(file), { recursive: true });
+  appendFileSync(file, `${added}\n`);
   return null;
 }
 
@@ -434,8 +499,8 @@ export function handle(input: HookInput, dir: string = stateDir()): string | nul
       else if (!input.agent_id && /^\s*\/orchestrate(\s|$)/.test(input.prompt ?? "")) setOn(input.session_id, true, dir); // typed by the user
       return null;
     case "PreToolUse": {
-      if (input.agent_id) return null; // subagents are unaffected
       if (!isOn(input.session_id, dir)) return null;
+      if (input.agent_id) return checkWorkerTests(input, dir); // nothing else limits subagents
       if (EDIT_TOOLS.has(input.tool_name ?? "")) return DENY_EDIT;
       if (input.tool_name === "Agent") return checkSpawn(input.tool_input ?? {}, dir);
       if (input.tool_name === "SendMessage") return checkMessage(input, dir);

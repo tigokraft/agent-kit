@@ -366,6 +366,55 @@ describe("size limits on a follow-up message", () => {
   });
 });
 
+describe("new tests written inside a worker", () => {
+  beforeEach(turnOn);
+
+  // markers are built here so that this file's own test count stays honest
+  const tests = (n: number, mark = "test(") => Array.from({ length: n }, (_, i) => `  ${mark}"case ${i}", f);`).join("\n");
+  const inWorker = (agent_type: string, agent_id: string, tool_name: string, tool_input: object) =>
+    handle(pre(tool_name, tool_input, { agent_id, agent_type, ...transcript() }), dir);
+  const add = (type: string, id: string, n: number, mark?: string) => inWorker(type, id, "Edit", { file_path: "/p/a.test.ts", old_string: "x", new_string: tests(n, mark) });
+  const refused = expect.stringContaining("return the rest as a list");
+
+  test("a coder is refused at its 15th new test and a typist at its 13th, added up per agent", () => {
+    for (const [id, type] of [["c1", "coder"], ["c2", "coder"], ["t1", "typist"]]) agentFiles(id, type, "SIZE: tests=3 files=1");
+    expect(add("coder", "c1", 9)).toBeNull();
+    expect(add("coder", "c1", 5, "it(")).toBeNull();
+    expect(add("coder", "c1", 1, "#[test]")).toEqual(refused);
+    expect(add("coder", "c1", 0)).toBeNull(); // the refused call is not counted and other edits go on
+    expect(add("coder", "c2", 14)).toBeNull();
+    expect(inWorker("coder", "c2", "Write", { file_path: join(dir, "new.test.ts"), content: tests(1) })).toEqual(refused);
+    expect(add("typist", "t1", 12)).toBeNull();
+    expect(inWorker("typist", "t1", "MultiEdit", { file_path: "/p/a.test.ts", edits: [{ old_string: "x", new_string: tests(1) }] })).toEqual(refused);
+  });
+
+  test("an accepted SPLIT in the worker's own brief lifts the limit for a coder only", () => {
+    agentFiles("c1", "coder", "SIZE: tests=30 files=1\nSPLIT: no, one table");
+    agentFiles("t1", "typist", "SPLIT: no, one table");
+    agentFiles("c2", "coder", "a brief that only says `SPLIT: no, REASON`");
+    expect(add("coder", "c1", 30)).toBeNull();
+    expect(add("typist", "t1", 30)).toEqual(refused);
+    expect(add("coder", "c2", 30)).toEqual(refused);
+  });
+
+  test("moved or rewritten tests, other agents and unreadable logs pass", () => {
+    const file = join(dir, "old.test.ts");
+    writeFileSync(file, tests(20));
+    for (const id of ["c1", "c2", "c3", "p1"]) agentFiles(id, "coder", "SIZE: tests=0 files=1");
+    const calls: [string, string, string, object][] = [
+      ["coder", "c1", "MultiEdit", { file_path: file, edits: [{ old_string: tests(20), new_string: "" }, { old_string: "x", new_string: tests(20) }] }],
+      ["coder", "c2", "Write", { file_path: file, content: `// moved\n${tests(20)}` }],
+      ["coder", "c3", "Edit", { file_path: file, old_string: tests(20), new_string: tests(34) }],
+      ["coder", "c3", "Edit", { file_path: file, old_string: "x", new_string: "const s = 'test(';\n".repeat(20) }],
+      ["planner", "p1", "Edit", { file_path: file, old_string: "x", new_string: tests(30) }],
+      ["general-purpose", "p1", "Edit", { file_path: file, old_string: "x", new_string: tests(30) }],
+      ["coder", "no-log", "Bash", { command: "rm -rf x" }],
+    ];
+    for (const [type, id, tool, ti] of calls) expect([id, tool, inWorker(type, id, tool, ti)]).toEqual([id, tool, null]);
+    expect(() => add("coder", "no-log", 20)).toThrow(); // the process catches this and allows the call
+  });
+});
+
 describe("hook process", () => {
   async function run(input: object) {
     const p = Bun.spawn(["bun", guard], { env: { ...process.env, KB_HOME: dir }, stdin: new Response(JSON.stringify(input)), stdout: "pipe", stderr: "pipe" });
@@ -383,6 +432,16 @@ describe("hook process", () => {
     expect((await run({ hook_event_name: "PreToolUse", session_id: S, agent_id: "a", tool_name: "Write", tool_input: {} })).out).toBe("");
     await run({ hook_event_name: "UserPromptSubmit", session_id: S, prompt: "/orchestrate-off" });
     expect((await run({ hook_event_name: "PreToolUse", session_id: S, tool_name: "Write", tool_input: {} })).out).toBe("");
+  });
+
+  test("with the mode off or unusable input, jobs and workers are never refused", async () => {
+    const agent = pre("Agent", { subagent_type: "coder", prompt: "no size" });
+    const writes = pre("Edit", { old_string: "x", new_string: "test(1)\n".repeat(30) }, { agent_id: "c1", agent_type: "coder" });
+    for (const input of [agent, writes]) expect((await run(input)).out).toBe("");
+    await run({ hook_event_name: "UserPromptSubmit", session_id: S, prompt: "/orchestrate" });
+    const unusable = [writes, pre("Agent", {}), pre("Agent", { subagent_type: "coder", prompt: 7 }), pre("SendMessage", { to: "../x" }), { ...writes, tool_input: { edits: 1 }, tool_name: "MultiEdit" }];
+    for (const input of unusable) expect([input, (await run(input)).out]).toEqual([input, ""]);
+    expect(JSON.parse((await run(agent)).out).hookSpecificOutput.permissionDecision).toBe("deny");
   });
 
   test("garbage input never blocks (exit 0, no output)", async () => {
