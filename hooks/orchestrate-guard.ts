@@ -255,10 +255,19 @@ function workerBrief(input: HookInput): string | null {
 }
 
 /** Whether the latest accepted brief or message gave a SPLIT; null when that cannot be read. */
-function workerSplit(input: HookInput, file: string): boolean | null {
+function workerSplit(input: HookInput, file: string, dir: string): boolean | null {
   if (existsSync(`${file}.split`)) return readFileSync(`${file}.split`, "utf8") === "yes";
-  const brief = workerBrief(input);
-  return brief === null ? null : SPLIT.test(brief);
+  let problem = "no brief found";
+  try {
+    const brief = workerBrief(input);
+    if (brief !== null) return SPLIT.test(brief);
+  } catch (e) {
+    problem = String(e);
+  }
+  // the call is allowed, but a limit that never fires has to be noticed
+  mkdirSync(dir, { recursive: true });
+  appendFileSync(join(dir, "guard-log.jsonl"), JSON.stringify({ time: new Date().toISOString(), agent_id: input.agent_id, problem }) + "\n");
+  return null;
 }
 
 /** Add up a worker's new tests per agent_id and refuse the call that reaches its limit. */
@@ -271,7 +280,7 @@ function checkWorkerTests(input: HookInput, dir: string): string | null {
   const total = added + (existsSync(file) ? readFileSync(file, "utf8").split("\n").reduce((sum, n) => sum + Number(n), 0) : 0);
   const at = LIMITS.refuseTestsAt[type];
   if (total >= at) {
-    const split = workerSplit(input, file);
+    const split = workerSplit(input, file, dir);
     if (split !== null && !(type === "coder" && split))
       return `This call would bring your new tests to ${total}, and a ${type} stops before ${at}. Commit what you have, then return the rest as a list.`;
   }

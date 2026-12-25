@@ -465,7 +465,13 @@ describe("new tests written inside a worker", () => {
       ["coder", "no-log", "Bash", { command: "rm -rf x" }],
     ];
     for (const [type, id, tool, ti] of calls) expect([id, tool, inWorker(type, id, tool, ti)]).toEqual([id, tool, null]);
-    expect(() => add("coder", "no-log", 20)).toThrow(); // the process catches this and allows the call
+    // over the limit with a brief that cannot be read: allowed, and written down
+    expect(existsSync(join(dir, "guard-log.jsonl"))).toBe(false);
+    agentFiles("empty", "coder");
+    writeFileSync(join(dir, "project", S, "subagents", "agent-empty.jsonl"), "");
+    for (const id of ["no-log", "empty"]) expect(add("coder", id, 20)).toBeNull();
+    const log = readFileSync(join(dir, "guard-log.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    expect(log.map((l) => l.agent_id)).toEqual(["no-log", "empty"]);
   });
 });
 
