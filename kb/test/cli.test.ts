@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { HELP, parseArgs } from "../src/cli.ts";
-import { REAL, copyKb, have, sandbox, write } from "./helpers.ts";
+import { sandbox, write } from "./helpers.ts";
 
 const cli = join(import.meta.dir, "../src/cli.ts");
 async function kb(sb: ReturnType<typeof sandbox>, args: string[], stdin?: string) {
@@ -57,15 +57,19 @@ test("search output omits the type (CLI format) and get reports missing ids", as
   expect((await kb(sb, ["get", "nope"])).code).toBe(1);
 });
 
-test.skipIf(!have(REAL.meta))("search against a copy of the real TarnFS KB", async () => {
+test("search and reindex work on a kb.jsonl that has no index yet", async () => {
   const sb = sandbox();
-  copyKb(REAL.meta, sb.repo);
-  const r = await kb(sb, ["search", "trash", "folders"]);
+  const entry = (id: string, title: string, body: string) => JSON.stringify({ id, type: "note", title, author: "t", updated: "2026-01-01", body });
+  write(
+    join(sb.repo, ".kb/kb.jsonl"),
+    `${entry("note-bin", "Trash folders", "- emptied weekly")}\n${entry("note-net", "Retry proxy", "- opt in")}\n${entry("note-ui", "Restore dialog", "- lists what is in the trash")}\n`,
+  );
+  const r = await kb(sb, ["search", "trash"]);
   expect(r.code).toBe(0);
-  expect(r.out.split("\n").filter((l) => l.startsWith("[repo]")).length).toBeGreaterThan(0);
-  expect(r.out).toContain("trash");
+  const ids = r.out.split("\n").filter((l) => l.startsWith("[repo]")).map((l) => l.split(" ")[1]);
+  expect(ids.sort()).toEqual(["note-bin", "note-ui"]);
   const reindex = await kb(sb, ["reindex"]);
-  expect(reindex.out).toMatch(/reindexed \[repo\] 106 entries/);
+  expect(reindex.out).toContain("reindexed [repo] 3 entries");
 });
 
 test("outline, def, callers, section, and code-stats work on a repo", async () => {
