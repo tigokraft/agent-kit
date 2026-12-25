@@ -5,6 +5,7 @@
 // Paths are relative to the repo root. Checks, stopping at the first failure:
 //   tree clean, changes in scope, signatures kept, piece finished, >= N tests passed.
 //   After the tests: HEAD and tree unchanged, and any "REMOTE name=NAME tree=HASH" output line names HEAD's tree.
+// The command gets PIECE_GATE_EVIDENCE, a file: a remote runner that appends its REMOTE line there is checked even if filtered.
 // A --test-file may lose "piece: NAME" lines that hold no code. Any other change to it (edit, addition, deletion) is not
 // a failure but needs a reviewer: the result is "GATE review" with the file and its added/removed line counts.
 // --suite checks a whole branch: no scope or signature check; any "piece: x" or todo!/unimplemented! line in a tracked
@@ -20,7 +21,7 @@ const args = process.argv.slice(2);
 const own = args.includes("--") ? args.slice(0, args.indexOf("--")) : args;
 
 if (own.includes("--help") || own.includes("-h")) {
-  console.log(readFileSync(import.meta.path, "utf8").split("\n").slice(1, 15).join("\n"));
+  console.log(readFileSync(import.meta.path, "utf8").split("\n").slice(1, 16).join("\n"));
   process.exit(2);
 }
 

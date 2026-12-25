@@ -388,6 +388,20 @@ describe("piece-gate tested code", () => {
     for (const trees of [[other], ["dirty"], [""], [tree, other]]) expectFail(remote(...trees), "remote", "another tree than HEAD");
   });
 
+  test("reads REMOTE lines from the evidence file, which a filter on the output cannot drop", () => {
+    const left = (tree: string) =>
+      gate(actingTests(`require("node:fs").appendFileSync(process.env.PIECE_GATE_EVIDENCE, "REMOTE name=add tree=${tree}\\n");`));
+    const other = git("rev-parse", `${base}^{tree}`);
+    const r = left(other);
+    expectFail(r, "remote", "another tree than HEAD", other);
+    expect(r.stdout).toContain("tree=");
+    expect(recordOf(r).remote).toEqual([`REMOTE name=add tree=${other}`]);
+    expect(left("dirty").code).toBe(1);
+    const same = left(git("rev-parse", "HEAD^{tree}"));
+    expect(same.code).toBe(0);
+    expect(dirname(recordOf(same).log)).toBe(join(repo, ".git", "gate"));
+  });
+
   test("fails when HEAD moved during the run", () => {
     const moved = actingTests(`require("node:child_process").spawnSync("git", ["commit", "--allow-empty", "-qm", "during"]);`);
     const before = git("rev-parse", "HEAD");

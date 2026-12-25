@@ -348,6 +348,8 @@ export interface GateRecord {
   finished: string;
   log: string | null;
   log_sha256: string | null;
+  /** The REMOTE lines of the output and of the evidence file. */
+  remote: string[] | null;
 }
 
 /** Creates `<dir>/<stem><ext>` without overwriting anything, adding -2, -3, ... to the stem if needed. */
@@ -365,13 +367,18 @@ function create(dir: string, stem: string, ext: string): { path: string; fd: num
   }
 }
 
-/** Runs the test command into a log beside the record and fills the record's test fields. */
+/**
+ * Runs the test command into a log beside the record and fills the record's test fields.
+ * PIECE_GATE_EVIDENCE names a file where a runner can leave lines that a filter on the output cannot drop.
+ */
 function runTests(cwd: string, env: Env, a: GateArgs, dir: string, stem: string, record: GateRecord): { output: string; error?: Error } {
   const log = create(dir, stem, ".log");
   const [bin, ...args] = a.command as [string, ...string[]];
+  const evidence = log.path.replace(/\.log$/, ".evidence");
+  writeFileSync(evidence, "");
   const r = spawnSync(bin, args, {
     cwd,
-    env: { ...env, NO_COLOR: "1", FORCE_COLOR: "0", CARGO_TERM_COLOR: "never" } as NodeJS.ProcessEnv,
+    env: { ...env, NO_COLOR: "1", FORCE_COLOR: "0", CARGO_TERM_COLOR: "never", PIECE_GATE_EVIDENCE: evidence } as NodeJS.ProcessEnv,
     stdio: ["ignore", log.fd, log.fd],
   });
   closeSync(log.fd);
@@ -389,13 +396,15 @@ function runTests(cwd: string, env: Env, a: GateArgs, dir: string, stem: string,
     log: log.path,
     log_sha256: createHash("sha256").update(bytes).digest("hex"),
   });
+  const lines = `${output}\n${readFileSync(evidence, "utf8")}`;
+  record.remote = [...new Set([...plain(lines).matchAll(/^REMOTE name=.*$/gm)].map((m) => m[0]))];
   return { output, error: r.error };
 }
 
 /** A `REMOTE name=NAME tree=HASH` line says which tree the tests saw; it has to be HEAD's. */
-function checkRemote(output: string, tree: string): void {
-  const other = [...plain(output).matchAll(/^REMOTE name=.* tree=(\S*)$/gm)].filter((m) => m[1] !== tree).map((m) => m[0]);
-  if (other.length) throw new Fail("remote", "the tests ran on another tree than HEAD", [...new Set(other)]);
+function checkRemote(lines: string[], tree: string): void {
+  const other = lines.filter((l) => !l.endsWith(` tree=${tree}`));
+  if (other.length) throw new Fail("remote", "the tests ran on another tree than HEAD", other);
 }
 
 function summary(a: GateArgs, record: GateRecord): string {
@@ -543,6 +552,7 @@ export function run(argv: string[], cwd: string, env: Env): GateResult {
     finished: "",
     log: null,
     log_sha256: null,
+    remote: null,
   };
   try {
     const top = spawnSync("git", ["rev-parse", "--show-toplevel"], { cwd, env: env as NodeJS.ProcessEnv, encoding: "utf8" });
@@ -592,7 +602,7 @@ export function run(argv: string[], cwd: string, env: Env): GateResult {
       const why = e as Fail;
       throw new Fail("recheck", "tree changed during the run", why.details?.length ? why.details : [why.message]);
     }
-    checkRemote(ran.output, tree);
+    checkRemote(record.remote!, tree);
     if (a.knownFailing.length) {
       listed.push(...knownLines(ran.output, a, record));
       record.known_failures = a.knownFailing.filter((n) => record.failed_tests!.includes(n));
