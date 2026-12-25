@@ -5,12 +5,12 @@
 //                        the user typed `/orchestrate-off`        -> mode OFF for this session
 //   PreToolUse           Edit|Write|MultiEdit|NotebookEdit|Bash   -> deny file writes in the MAIN session
 //                        Agent|SendMessage                        -> deny worker jobs over the size limits
-//   PreToolUse in a coder or typist          Edit|Write|MultiEdit     -> deny the call that writes too many new tests
+//   PreToolUse in a coder or typist          Edit|Write|MultiEdit|Bash -> deny the call that writes too many new tests
 // Hook input carries agent_id only when the call happens inside a subagent; subagents are otherwise unaffected.
 // State: ~/.kb/state/orchestrate/<session_id> holds an ISO timestamp while the mode is on.
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, join, posix } from "node:path";
+import { basename, dirname, join, posix, resolve } from "node:path";
 
 export interface HookInput {
   hook_event_name?: string;
@@ -22,6 +22,7 @@ export interface HookInput {
   prompt?: string;
   scratchpad_dir?: string;
   transcript_path?: string;
+  cwd?: string;
 }
 
 export const EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
@@ -144,13 +145,75 @@ function checkMessage(input: HookInput, dir: string): string | null {
 const TEST_MARKER = /^[ \t]*(#\[test\]|test\(|it\()/gm;
 const countTests = (text: unknown) => (typeof text === "string" ? (text.match(TEST_MARKER)?.length ?? 0) : 0);
 
+/** Markers in the present file, 0 when there is none. */
+const testsInFile = (file: string) => (existsSync(file) ? countTests(readFileSync(file, "utf8")) : 0);
+
+interface Target {
+  file: string;
+  append: boolean;
+}
+
+/** Per heredoc, in order: the file that `cat > F <<X` or `tee F <<X` writes, when it can be recognised. */
+function heredocTargets(text: string, cwd: string): (Target | null)[] {
+  const segments: { words: string[]; to?: Target; heredocs: number; piped: boolean }[] = [{ words: [], heredocs: 0, piped: false }];
+  const toks = tokenize(text);
+  for (let i = 0; i < toks.length; i++) {
+    const tk = toks[i];
+    const seg = segments[segments.length - 1];
+    const next = toks[i + 1]?.t === "word" ? toks[i + 1].v : undefined;
+    if (tk.t === "word") seg.words.push(tk.v);
+    else if ([";", "&&", "||", "|", "|&", "&", "(", ")"].includes(tk.v)) segments.push({ words: [], heredocs: 0, piped: tk.v.startsWith("|") && tk.v !== "||" });
+    else {
+      if (tk.v === "<<") seg.heredocs++;
+      else if ((tk.v === ">" || tk.v === ">>" || tk.v === ">|") && next && !SAFE_TARGETS.test(next)) seg.to = { file: next, append: tk.v === ">>" };
+      if (next !== undefined) i++; // the word belongs to the redirect
+    }
+  }
+  const targets: (Target | null)[] = [];
+  let dir = cwd;
+  segments.forEach((seg, i) => {
+    const words = skipWrappers(seg.words);
+    if (words[0] === "cd" && words[1]) dir = resolve(dir, words[1]);
+    if (!seg.heredocs) return;
+    const piped = segments[i + 1]?.piped ? segments[i + 1] : undefined;
+    const writer = words[0] === "cat" && !seg.to && piped ? piped : seg;
+    const [cmd, ...args] = skipWrappers(writer.words);
+    let to = cmd === "cat" || cmd === "tee" ? writer.to : undefined;
+    const file = cmd === "tee" ? operands(args).find((a) => !SAFE_TARGETS.test(a)) : undefined;
+    if (file) to = { file, append: args.some((a) => a === "-a" || a === "--append") };
+    for (let n = 0; n < seg.heredocs; n++) targets.push(to ? { file: resolve(dir, to.file), append: to.append } : null);
+  });
+  return targets;
+}
+
+const PATCH = /^(diff --git |@@ |\*\*\* Begin Patch)/m;
+
+/** New test markers in the heredocs of a shell command. Commands without a heredoc count nothing. */
+function shellTests(command: string, cwd: string): number {
+  const { text, heredocs } = splitHeredocs(command);
+  if (!heredocs.length) return 0;
+  const targets = heredocTargets(text, cwd);
+  let total = 0;
+  heredocs.forEach(({ body }, i) => {
+    const to = targets[i];
+    let added: number;
+    if (to) added = countTests(body) - (to.append ? 0 : testsInFile(to.file));
+    else if (PATCH.test(body)) {
+      const side = (sign: string) => countTests(body.split("\n").filter((l) => l.startsWith(sign)).map((l) => l.slice(1)).join("\n"));
+      added = side("+") - side("-");
+    } else added = countTests(body);
+    total += Math.max(0, added);
+  });
+  return total;
+}
+
 /** New test markers this call would add; moved or rewritten tests cancel out within one call. */
-function newTests(tool: string, t: Record<string, unknown>): number {
+function newTests(tool: string, t: Record<string, unknown>, cwd: string): number {
+  if (tool === "Bash") return shellTests(String(t.command ?? ""), cwd);
   let before = 0;
   let after = 0;
   if (tool === "Write") {
-    const file = String(t.file_path);
-    before = existsSync(file) ? countTests(readFileSync(file, "utf8")) : 0;
+    before = testsInFile(String(t.file_path));
     after = countTests(t.content);
   } else if (tool === "Edit" || tool === "MultiEdit") {
     for (const e of (tool === "Edit" ? [t] : t.edits) as Record<string, unknown>[]) {
@@ -186,7 +249,7 @@ function workerBrief(input: HookInput): string | null {
 function checkWorkerTests(input: HookInput, dir: string): string | null {
   const type = input.agent_type;
   if ((type !== "coder" && type !== "typist") || !/^[\w.-]+$/.test(`${input.agent_id}`)) return null;
-  const added = newTests(input.tool_name ?? "", input.tool_input ?? {});
+  const added = newTests(input.tool_name ?? "", input.tool_input ?? {}, input.cwd || process.cwd());
   if (!added) return null;
   const file = join(dir, "tests", `${input.session_id}.${input.agent_id}`);
   const total = added + (existsSync(file) ? readFileSync(file, "utf8").split("\n").reduce((sum, n) => sum + Number(n), 0) : 0);

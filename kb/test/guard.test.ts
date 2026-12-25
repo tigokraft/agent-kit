@@ -397,6 +397,32 @@ describe("new tests written inside a worker", () => {
     expect(add("coder", "c2", 30)).toEqual(refused);
   });
 
+  test("tests written through heredocs count like written files", () => {
+    const old = join(dir, "old.test.ts");
+    writeFileSync(old, tests(20));
+    const heredoc = (head: string, body: string) => `${head}\n${body}\nEOF`;
+    const diff = (plus: number, minus: number) => ["@@ -1 +1 @@", ...tests(minus).split("\n").map((l) => `-${l}`), ...tests(plus).split("\n").map((l) => `+${l}`)].join("\n");
+    const cases: [string, boolean][] = [
+      [heredoc("cat > new.test.ts <<'EOF'", tests(15)), true],
+      [heredoc(`cat > ${old} <<EOF`, tests(35)), true],
+      [heredoc(`cat >> ${old} <<EOF`, tests(15)), true],
+      [heredoc("mkdir -p x && tee -a old.test.ts <<EOF", tests(15)), true],
+      [heredoc("python3 - <<'EOF'", tests(15)), true],
+      [heredoc("git apply <<'EOF'", diff(15, 0)), true],
+      [heredoc(`cat > ${old} <<EOF`, tests(34)), false],
+      [heredoc(`cd ${dir} && cat <<'EOF' > old.test.ts`, tests(34)), false],
+      [heredoc("tee old.test.ts >/dev/null <<EOF", tests(34)), false],
+      [heredoc("cat <<EOF | tee old.test.ts", tests(34)), false],
+      [heredoc("git apply <<'EOF'", diff(20, 20)), false],
+      [`printf '${"test(\\n".repeat(20)}' > a.test.ts`, false],
+    ];
+    cases.forEach(([command, over], i) => {
+      agentFiles(`b${i}`, "coder", "SIZE: tests=3 files=1");
+      const reply = handle(pre("Bash", { command }, { agent_id: `b${i}`, agent_type: "coder", cwd: dir, ...transcript() }), dir);
+      expect([command, reply !== null]).toEqual([command, over]);
+    });
+  });
+
   test("moved or rewritten tests, other agents and unreadable logs pass", () => {
     const file = join(dir, "old.test.ts");
     writeFileSync(file, tests(20));
