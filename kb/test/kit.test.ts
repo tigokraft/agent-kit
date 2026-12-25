@@ -35,11 +35,11 @@ test("planner agent: Sonnet 5.6 with the coder's tools", () => {
   expect(fm.tools).toBe(frontmatter(read("agents/coder.md")).tools);
 });
 
-test("verifier agent: Sonnet 5.6, no edit tools, kb_put is its only kb write", () => {
+test("verifier agent: Sonnet 5.6, no edit tools, no kb write", () => {
   const fm = frontmatter(read("agents/verifier.md"));
   expect(fm.name).toBe("verifier");
   expect(fm.model).toBe("claude-sonnet-5-6");
-  expect(fm.tools).toBe("Read, Bash, Grep, Glob, mcp__kb__kb_map, mcp__kb__kb_search, mcp__kb__kb_get, mcp__kb__kb_put, mcp__kb__kb_outline, mcp__kb__kb_def, mcp__kb__kb_callers");
+  expect(fm.tools).toBe("Read, Bash, Grep, Glob, mcp__kb__kb_map, mcp__kb__kb_search, mcp__kb__kb_get, mcp__kb__kb_outline, mcp__kb__kb_def, mcp__kb__kb_callers");
 });
 
 test("orchestrate skill: provider-neutral, contract briefs, commits and wip rule", () => {

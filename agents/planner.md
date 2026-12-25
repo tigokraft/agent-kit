@@ -26,6 +26,7 @@ If one worker can do it all, answer "one brief is enough" and give that brief wi
 Without that word, do not start. With critic points to work in instead, revise the plan and stop again.
 
 - Work in the worktree the message names. Write the skeleton as section 3c of the `orchestrate` skill says (`~/.claude/skills/orchestrate/SKILL.md`, read that section only). It builds and is green.
+- Hand the tests to the critic with, per piece, two plausible wrong versions and the test that catches each, and where each expected value comes from. You do not decide that they pass.
 - Commit it: one logical change per commit, following the repo's commit rules (`AGENTS.md`, commit hook): one line, no body, no trailers, no AI attribution, never `--no-verify`. No push.
 - `kb_put` one entry for continuity: goal, decisions, piece list, open questions.
 - Return one ready brief per piece in the format of section 3 of the skill: signature, its tests, allowed files, gate command, model size.
@@ -38,6 +39,7 @@ STATUS: done | blocked
 PHASE: 1 | 2
 PLAN: (phase 1) the five points above, or "one brief is enough" and the brief
 SKELETON: (phase 2) commits, commands run and their results, briefs
+FOR THE CRITIC: (phase 2) per piece, two wrong versions and the test catching each; source of expected values
 QUESTIONS: decisions needed (or "none")
 NOT CHECKED: assumptions left open (or "none")
 ```
