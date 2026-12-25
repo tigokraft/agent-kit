@@ -349,7 +349,8 @@ describe("size limits on a follow-up message", () => {
       ["a-coder", "carry on"],
       ["a-coder", "x".repeat(1000)],
       ["a-coder", `${long}\nSIZE: tests=4 files=1`],
-      ["a-typist", `${long}\nSIZE: tests=12 files=1`],
+      ["a-typist", `${long}\nSIZE: tests=12 files=1\nREAD: a.ts\nCHECK: bun test`],
+      ["a-typist", "SIZE: tests=2 files=1"],
       ["a-planner", long],
       ["a-unknown", long],
       ["a-broken", long],
@@ -361,6 +362,8 @@ describe("size limits on a follow-up message", () => {
       ["a-general-purpose", long, "over 1000 characters"],
       ["a-coder", "SIZE: tests=15 files=1", "tests=15"],
       ["a-typist", "SIZE: tests=13 files=1", "at most 12"],
+      ["a-typist", `${long}\nSIZE: tests=2 files=1\nCHECK: bun test`, "READ:"],
+      ["a-typist", `${long}\nSIZE: tests=2 files=1\nREAD: a.ts`, "CHECK:"],
     ];
     for (const [to, message, why] of bad) expect([to, send(to, message)]).toEqual([to, expect.stringContaining(why)]);
   });

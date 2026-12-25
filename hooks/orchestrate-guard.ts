@@ -97,14 +97,16 @@ function logSplit(type: Worker, text: string, description: unknown, dir: string)
   appendFileSync(join(dir, "split-log.jsonl"), JSON.stringify({ time: new Date().toISOString(), description: String(description ?? ""), reason }) + "\n");
 }
 
+const lacksReadCheck = (text: string) => !(text.includes("READ:") && text.includes("CHECK:"));
+const NEEDS_READ_CHECK = "A typist brief needs `READ:` and `CHECK:`. Add what to read and the command that proves the result, then send it again.";
+
 function checkSpawn(toolInput: Record<string, unknown>, dir: string): string | null {
   const type = toolInput.subagent_type || "general-purpose";
   const prompt = toolInput.prompt;
   if (!isWorker(type) || typeof prompt !== "string") return null;
   const problem = sizeProblem(type, prompt);
   if (problem) return problem;
-  if (type === "typist" && !(prompt.includes("READ:") && prompt.includes("CHECK:")))
-    return "A typist brief needs `READ:` and `CHECK:`. Add what to read and the command that proves the result, then send it again.";
+  if (type === "typist" && lacksReadCheck(prompt)) return NEEDS_READ_CHECK;
   logSplit(type, prompt, toolInput.description, dir);
   return null;
 }
@@ -136,6 +138,7 @@ function checkMessage(input: HookInput, dir: string): string | null {
       : null;
   const problem = sizeProblem(type, message);
   if (problem) return problem;
+  if (type === "typist" && message.length > LIMITS.messageChars && lacksReadCheck(message)) return NEEDS_READ_CHECK;
   logSplit(type, message, t.summary, dir);
   // the accepted message is a new job: its count starts over, and it says whether a SPLIT holds
   const file = workerFile(dir, input.session_id, t.to ?? t.recipient);
