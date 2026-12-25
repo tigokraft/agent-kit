@@ -416,7 +416,9 @@ describe("piece-gate --suite", () => {
 
   function suite(output = CARGO_OK, code = 0, known: string[] = [], tests = "2") {
     const flags = known.length ? ["--known-failing", ...known] : [];
-    return run(["--suite", "--base", base, "--tests", tests, ...flags, "--", ...fakeTests(output, code)], repo, process.env);
+    // The fake test command ignores --no-fail-fast; the gate wants to see it when cargo may have known failures.
+    const command = [...fakeTests(output, code), ...(known.length ? ["--no-fail-fast"] : [])];
+    return run(["--suite", "--base", base, "--tests", tests, ...flags, "--", ...command], repo, process.env);
   }
 
   function suiteFails(r: ReturnType<typeof gate>, check: string, ...parts: string[]): void {
@@ -506,6 +508,15 @@ describe("piece-gate --suite", () => {
     const ok = "running 3 tests\ntest result: ok. 3 passed; 0 failed; 0 ignored\n";
     suiteFails(suite(`${ok}running 4 tests\nerror: test failed (signal: 11)\n`), "tests", "gave no result");
     suiteFails(suite(" 3 pass\n 0 fail\n 1 error\n"), "tests", "errors outside the tests");
+  });
+
+  test("wants --no-fail-fast in a cargo command that has known failures", () => {
+    const without = (output: string, code: number) =>
+      run(["--suite", "--base", base, "--tests", "2", "--known-failing", "t::old", "--", ...fakeTests(output, code)], repo, process.env);
+    suiteFails(without(RUN, 101), "tests", "add --no-fail-fast to the test command");
+    suiteFails(without(CARGO_OK, 0), "tests", "add --no-fail-fast to the test command");
+    // bun runs every file anyway.
+    expect(without("(fail) t::old\n 2 pass\n 1 fail\n", 1).code).toBe(4);
   });
 
   test("exits 2 on flags that do not belong to the mode", () => {

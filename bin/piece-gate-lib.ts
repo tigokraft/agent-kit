@@ -407,6 +407,13 @@ function crashed(output: string): string {
   return "";
 }
 
+/** With known failures, cargo has to be told to go on after them, or later test binaries never run. */
+function stopsEarly(output: string, a: GateArgs): string {
+  if (!a.knownFailing.length || !/^(?:running \d+ tests?$|test result: )/m.test(plain(output))) return "";
+  if (a.command.join(" ").includes("--no-fail-fast")) return "";
+  return "cargo stops at the first failing test binary: add --no-fail-fast to the test command";
+}
+
 function judgeTests(run: { output: string; error?: Error }, a: GateArgs, record: GateRecord): void {
   const { exit_code: code, signal, failed, passed } = record;
   const known = a.knownFailing.length > 0 && !!failed;
@@ -415,7 +422,7 @@ function judgeTests(run: { output: string; error?: Error }, a: GateArgs, record:
   // 124 and up: timeout, command not run, killed, lost ssh connection.
   else if (signal || (code !== 0 && (!known || code! >= 124))) reason = `test command ${signal ? `killed by ${signal}` : `exited ${code}`}`;
   else if (passed === null) reason = "no test count in the output (cargo or bun)";
-  else reason = crashed(run.output) || (known ? unexplained(run.output, a, record) : failed! > 0 ? `${failed} test(s) failed` : "");
+  else reason = crashed(run.output) || stopsEarly(run.output, a) || (known ? unexplained(run.output, a, record) : failed! > 0 ? `${failed} test(s) failed` : "");
   if (!reason && passed! < a.tests) reason = `only ${passed} test(s) passed, need ${a.tests}`;
   if (!reason) return;
   const names = record.failed_tests!.filter((n) => !a.knownFailing.includes(n));
