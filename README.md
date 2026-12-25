@@ -9,6 +9,8 @@ Agent tooling that works with any coding-agent CLI you have (Claude Code, Antigr
 | `kb/` | Shared AI knowledge base: MCP server (`kb`), `kb` CLI, SessionEnd extraction hook. Saves tokens: agents search the KB before reading files. |
 | `bin/work-run.ts` | Runs a brief through any worker provider and prints a compact report (`work-run`). `agy-run` is the older agy-only runner. |
 | `bin/piece-gate.ts` | Check that one piece of a split task (or, with `--suite`, a whole branch) is done: clean tree, scope, signatures kept, enough tests passed on HEAD; a changed test file is sent to review; each run leaves a record in the git dir (`piece-gate --help`). |
+| `bin/claude-usage` | Token use of Claude Code sessions and workers from the local session logs, as tables or per worker as `--json` (needs `python3`; `claude-usage --help`). |
+| `bin/job-score.ts` | Per finished job, the tokens and cost of all its workers next to tests kept and changed, rounds and lines; lists workers in no job (`job-score --help`; prices in `bin/job-score-prices.json`). |
 | `hooks/kb-steer.ts` | Claude Code hook that injects a file's outline (from the code index) before it is read whole. Soft: never blocks. |
 | `hooks/orchestrate-guard.ts` | Claude Code hook that keeps the main session from editing files while orchestrator mode is on. |
 | `skills/orchestrate`, `skills/orchestrate-off` | The orchestrator workflow and its user-only off switch. |
@@ -27,7 +29,7 @@ Needs `bun`, `jq` and at least one of `claude`, `agy`, `copilot`, `gemini`, `cod
 ./install.sh
 ```
 
-For every detected CLI the installer registers the `kb` MCP server (agy also gets the permission rules `mcp(kb/*)` and `read_file(<parent of this checkout>)`) and appends the KB usage rules to that CLI's global instructions file (`~/.gemini/GEMINI.md`, `~/.copilot/copilot-instructions.md`, `~/.codex/AGENTS.md`, `~/.config/opencode/AGENTS.md`). It also installs the `kb`, `work-run`, `agy-run` and `piece-gate` launchers in `~/.local/bin` and creates/syncs the global KB in `~/.kb/global`. Claude Code additionally gets the four hooks merged into `~/.claude/settings.json` and the skills and the agents in `agents/` symlinked into `~/.claude`; the other CLIs get the `orchestrate` skill in `~/.agents/skills`. Restart the CLIs afterwards. `work-run --detect` shows what was found.
+For every detected CLI the installer registers the `kb` MCP server (agy also gets the permission rules `mcp(kb/*)` and `read_file(<parent of this checkout>)`) and appends the KB usage rules to that CLI's global instructions file (`~/.gemini/GEMINI.md`, `~/.copilot/copilot-instructions.md`, `~/.codex/AGENTS.md`, `~/.config/opencode/AGENTS.md`). It also installs the `kb`, `work-run`, `agy-run`, `piece-gate` and `job-score` launchers in `~/.local/bin` and creates/syncs the global KB in `~/.kb/global`. Claude Code additionally gets the four hooks merged into `~/.claude/settings.json` and the skills and the agents in `agents/` symlinked into `~/.claude`; the other CLIs get the `orchestrate` skill in `~/.agents/skills`. Restart the CLIs afterwards. `work-run --detect` shows what was found.
 
 Support matrix (see [docs/providers.md](docs/providers.md) for details):
 
