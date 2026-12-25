@@ -405,6 +405,24 @@ describe("new tests written inside a worker", () => {
     expect(add("coder", "c1", 30)).toBeNull();
     expect(add("typist", "t1", 30)).toEqual(refused);
     expect(add("coder", "c2", 30)).toEqual(refused);
+
+    // an accepted follow-up is a new job: the count starts over and its SPLIT, or lack of one, holds
+    const send = (to: string, message: string) => handle(pre("SendMessage", { to, message }, transcript()), dir);
+    const jobs: [string, string, number, boolean][] = [
+      ["r1", "SIZE: tests=10 files=1", 10, false],
+      ["r2", "SIZE: tests=40 files=1\nSPLIT: no, one table", 30, false],
+      ["r3", "SIZE: tests=10 files=1", 15, true],
+      ["r4", "carry on", 10, true],
+      ["r5", "SIZE: tests=40 files=1", 10, true], // refused message: nothing changes
+    ];
+    for (const [id, message, n, over] of jobs) {
+      agentFiles(id, "coder", "SIZE: tests=10 files=1");
+      expect(add("coder", id, 10)).toBeNull();
+      send(id, message);
+      expect([id, add("coder", id, n) !== null]).toEqual([id, over]);
+    }
+    send("c1", "SIZE: tests=5 files=1");
+    expect(add("coder", "c1", 15)).toEqual(refused); // the brief's SPLIT ended with its job
   });
 
   test("tests written through heredocs count like written files", () => {

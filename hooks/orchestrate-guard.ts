@@ -137,8 +137,16 @@ function checkMessage(input: HookInput, dir: string): string | null {
   const problem = sizeProblem(type, message);
   if (problem) return problem;
   logSplit(type, message, t.summary, dir);
+  // the accepted message is a new job: its count starts over, and it says whether a SPLIT holds
+  const file = workerFile(dir, input.session_id, t.to ?? t.recipient);
+  mkdirSync(dirname(file), { recursive: true });
+  rmSync(file, { force: true });
+  writeFileSync(`${file}.split`, SPLIT.test(message) ? "yes" : "no");
   return null;
 }
+
+/** A worker's count of new tests; `.split` beside it holds what its latest accepted message said. */
+const workerFile = (dir: string, session: unknown, agent: unknown) => join(dir, "tests", `${session}.${agent}`);
 
 // ---- new tests written inside a worker ----------------------------------------------------------
 
@@ -246,18 +254,25 @@ function workerBrief(input: HookInput): string | null {
   return null;
 }
 
+/** Whether the latest accepted brief or message gave a SPLIT; null when that cannot be read. */
+function workerSplit(input: HookInput, file: string): boolean | null {
+  if (existsSync(`${file}.split`)) return readFileSync(`${file}.split`, "utf8") === "yes";
+  const brief = workerBrief(input);
+  return brief === null ? null : SPLIT.test(brief);
+}
+
 /** Add up a worker's new tests per agent_id and refuse the call that reaches its limit. */
 function checkWorkerTests(input: HookInput, dir: string): string | null {
   const type = input.agent_type;
   if ((type !== "coder" && type !== "typist") || !/^[\w.-]+$/.test(`${input.agent_id}`)) return null;
   const added = newTests(input.tool_name ?? "", input.tool_input ?? {}, input.cwd || process.cwd());
   if (!added) return null;
-  const file = join(dir, "tests", `${input.session_id}.${input.agent_id}`);
+  const file = workerFile(dir, input.session_id, input.agent_id);
   const total = added + (existsSync(file) ? readFileSync(file, "utf8").split("\n").reduce((sum, n) => sum + Number(n), 0) : 0);
   const at = LIMITS.refuseTestsAt[type];
   if (total >= at) {
-    const brief = workerBrief(input);
-    if (brief !== null && !(type === "coder" && SPLIT.test(brief)))
+    const split = workerSplit(input, file);
+    if (split !== null && !(type === "coder" && split))
       return `This call would bring your new tests to ${total}, and a ${type} stops before ${at}. Commit what you have, then return the rest as a list.`;
   }
   mkdirSync(dirname(file), { recursive: true });
