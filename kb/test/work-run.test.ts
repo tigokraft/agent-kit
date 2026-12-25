@@ -536,7 +536,7 @@ describe("work-run CLI logic", () => {
       run(["--provider", "claude", "--worktree", "wt-cont", "--continue", "sess-0", "--test", "cd kb && bun test"], "Fix tests", env),
     );
     expect(r.code).toBe(0);
-    expect(r.stdout).toStartWith("STATUS: ok · code · claude/sonnet ·");
+    expect(r.stdout).toStartWith("STATUS: ok · code · claude/claude-sonnet-5-6 ·");
     const argv = claude.calls()[0];
     expect(argv).toContain("Bash(bun test:*)");
     expect(argv).toContain("Bash(git status:*)");
@@ -551,7 +551,7 @@ describe("work-run CLI logic", () => {
 
     const r = await inRepo(() => run(["--worktree", "wt-fb", "--fallback", "claude"], "GOAL: fallback", env));
     expect(r.code).toBe(0);
-    expect(r.stdout).toStartWith("STATUS: ok · code · claude/sonnet ·");
+    expect(r.stdout).toStartWith("STATUS: ok · code · claude/claude-sonnet-5-6 ·");
     expect(r.stdout).toContain("FALLBACK: agy (quota) -> claude (ok)");
     expect(r.stdout).toContain("fallback.txt (new, 1 lines)");
 
