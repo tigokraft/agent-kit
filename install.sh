@@ -24,14 +24,16 @@ warn() { echo "  ! $1 (continuing)"; }
 echo "• deps"
 (cd "$KIT/kb" && "$BUN" install --silent)
 
-echo "• kb + work-run + piece-gate launchers → ~/.local/bin"
+echo "• kb + work-run + piece-gate + job-score + claude-usage launchers → ~/.local/bin"
 mkdir -p "$HOME/.local/bin"
 printf '#!/bin/sh\nexec "%s" "%s/kb/src/cli.ts" "$@"\n' "$BUN" "$KIT" > "$HOME/.local/bin/kb"
 printf '#!/bin/sh\nexec "%s" "%s/bin/work-run.ts" "$@"\n' "$BUN" "$KIT" > "$HOME/.local/bin/work-run"
 printf '#!/bin/sh\nexec "%s" "%s/bin/piece-gate.ts" "$@"\n' "$BUN" "$KIT" > "$HOME/.local/bin/piece-gate"
+printf '#!/bin/sh\nexec "%s" "%s/bin/job-score.ts" "$@"\n' "$BUN" "$KIT" > "$HOME/.local/bin/job-score"
+ln -sfn "$KIT/bin/claude-usage" "$HOME/.local/bin/claude-usage"
 # agy-run stays as the old name for the agy-only runner.
 printf '#!/bin/sh\nexec "%s" "%s/bin/agy-run.ts" "$@"\n' "$BUN" "$KIT" > "$HOME/.local/bin/agy-run"
-chmod +x "$HOME/.local/bin/kb" "$HOME/.local/bin/work-run" "$HOME/.local/bin/agy-run" "$HOME/.local/bin/piece-gate"
+chmod +x "$HOME/.local/bin/kb" "$HOME/.local/bin/work-run" "$HOME/.local/bin/agy-run" "$HOME/.local/bin/piece-gate" "$HOME/.local/bin/job-score"
 
 echo "• MCP server 'kb'"
 if has claude; then

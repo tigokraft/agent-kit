@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""Token use of Claude Code sessions and their workers, read from the local session logs (read only, nothing is sent).
+
+claude-usage                 last 24 h: totals, then the costliest sessions and workers
+claude-usage --since 7d      other range (m, h, d)
+claude-usage --by hour|day|model|kind|session
+claude-usage --top 30        more rows
+claude-usage --json          one object per worker: tokens by kind, per model and per part (a part starts at each
+                             message the orchestrator sends to resume the worker). Per model, "long" holds the
+                             tokens of requests with a prompt (input + cache read + cache writes) over --split
+claude-usage --json --main   the same for the main sessions instead of the workers
+claude-usage --agent ID      only this worker (ID or its start; repeatable); all time unless --since is given
+Weighted tokens: one unit = one fresh input token at that model's own rate. Cache read 0.1 (Sonnet 5.6 and Opus 5.6:
+0.05), cache write 1.25 (5 min) or 2 (1 h), output 5.
+It compares work done on the same model; it is not money and not the plan's own limit meter.
+Reload: cache writes that rebuilt a context already paid for, because a wait of over 5 minutes let it expire."""
+import argparse, collections, datetime as D, glob, json, os, re, sys
+ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+ap.add_argument('--since')
+ap.add_argument('--by', choices=['hour', 'day', 'model', 'kind', 'session'], default='kind')
+ap.add_argument('--top', type=int, default=15)
+ap.add_argument('--root', default=os.path.expanduser('~/.claude/projects'))
+ap.add_argument('--json', action='store_true')
+ap.add_argument('--agent', action='append')
+ap.add_argument('--main', action='store_true')
+ap.add_argument('--split', type=int, default=100_000)
+a = ap.parse_args()
+a.since = a.since or (None if a.agent else '24h')
+start = D.datetime.fromtimestamp(0, D.timezone.utc)
+if a.since:
+    m = re.fullmatch(r'(\d+)([mhd])', a.since) or sys.exit('--since wants e.g. 90m, 24h, 7d')
+    start = D.datetime.now(D.timezone.utc) - D.timedelta(seconds=int(m[1]) * {'m': 60, 'h': 3600, 'd': 86400}[m[2]])
+K = ('fresh', 'write', 'read', 'out', 'weighted', 'reload')
+
+def short(v): return f'{v/1e6:.2f}M' if v >= 1e6 else f'{v/1e3:.0f}k'
+
+def table(rows, head, top=None):
+    print(f"{head:52s}{'calls':>7s}{'cache wr':>10s}{'cache rd':>10s}{'output':>9s}{'weighted':>10s}{'share':>7s}{'peak ctx':>10s}{'reload':>9s}")
+    whole = sum(r['weighted'] for _, r in rows) or 1
+    for n, r in rows[:top]:
+        print(f"{n[:51]:52s}{r['calls']:7d}{short(r['write']):>10s}{short(r['read']):>10s}{short(r['out']):>9s}"
+              f"{short(r['weighted']):>10s}{100*r['weighted']/whole:6.1f}%{short(r['peak']):>10s}{short(r['reload']):>9s}")
+
+seen, about = {}, {}
+for path in sorted(glob.glob(a.root + '/**/*.jsonl', recursive=True)):
+    if os.path.getmtime(path) < start.timestamp(): continue
+    base = os.path.basename(path)
+    sub, full = base.startswith('agent-'), path.split('/subagents/')[0].split('/')[-1].replace('.jsonl', '')
+    session = full[:8]
+    name, agent, part = f'main session {session}', base[6:-6] if sub else full, 1
+    about[agent] = ('main session', None, full)
+    if a.agent and not (sub and agent.startswith(tuple(a.agent))): continue
+    if sub:
+        try: meta = json.load(open(path[:-6] + '.meta.json'))
+        except Exception: meta = {}
+        about[agent] = (meta.get('description') or 'worker', meta.get('agentType'), full)
+        name = f'{about[agent][0][:36]} ({base[6:13]})'
+    for line in open(path, errors='replace'):
+        resumed = sub and '"coordinator"' in line
+        if '"usage"' not in line and not resumed: continue
+        try: e = json.loads(line)
+        except ValueError: continue
+        # A message that resumes a finished worker is a user entry; a note to a running one is an attachment.
+        if resumed and e.get('type') == 'user' and (e.get('origin') or {}).get('kind') == 'coordinator': part += 1
+        msg = e.get('message')
+        if e.get('type') != 'assistant' or not isinstance(msg, dict) or not msg.get('usage') or not e.get('timestamp'): continue
+        if msg.get('model') == '<synthetic>': continue
+        when = D.datetime.fromisoformat(e['timestamp'].replace('Z', '+00:00'))
+        # A reply is logged once per content block, and again in copies of a session: count it once.
+        if when >= start: seen[msg.get('id') or e.get('uuid')] = (when, msg['usage'], msg.get('model', '?'), sub, session, name, agent, part)
+
+groups, who, last = collections.defaultdict(collections.Counter), collections.defaultdict(collections.Counter), {}
+parts = collections.defaultdict(lambda: collections.defaultdict(list))
+for when, u, model, sub, session, name, agent, part in sorted(seen.values(), key=lambda x: x[0]):
+    wr, rd = u.get('cache_creation_input_tokens') or 0, u.get('cache_read_input_tokens') or 0
+    hour = (u.get('cache_creation') or {}).get('ephemeral_1h_input_tokens') or 0
+    fresh, out = u.get('input_tokens') or 0, u.get('output_tokens') or 0
+    read = .05 if model.startswith(('claude-sonnet-5-6', 'claude-opus-5-6')) else .1
+    weighted = fresh + 1.25 * (wr - hour) + 2 * hour + read * rd + 5 * out
+    if sub != a.main: parts[agent][part].append((when, model, fresh, rd, wr - hour, hour, out, weighted))
+    waited = (when - last[name]).total_seconds() if name in last else 0
+    again = wr if waited > 300 and wr > 20000 and wr > .5 * (wr + rd) else 0
+    last[name], t = when, when.astimezone()
+    key = {'hour': t.strftime('%m-%d %H:00'), 'day': t.strftime('%Y-%m-%d'), 'model': model, 'session': session,
+           'kind': ('workers ' if sub else 'main ') + model}[a.by]
+    for r in (groups[key], who[f"{name} {model.replace('claude-', '')}"]):
+        for k, v in zip(K, (fresh, wr, rd, out, weighted, again)): r[k] += v
+        r['calls'] += 1
+        r['peak'] = max(r['peak'], fresh + wr + rd)
+KINDS = ('input', 'cache_read', 'cache_write_5m', 'cache_write_1h', 'output', 'weighted')
+
+def total(replies):
+    def sums(rows): return {k: sum(r[2 + i] for r in rows) for i, k in enumerate(KINDS)}
+    def add(rows): return {**sums(rows), 'replies': len(rows), 'long': sums([r for r in rows if sum(r[2:6]) > a.split])}
+    models = {m: add([r for r in replies if r[1] == m]) for m in sorted({r[1] for r in replies})}
+    context = [r[2] + r[3] + r[4] + r[5] for r in replies]
+    return {'model': max(models, key=lambda m: models[m]['replies']), 'first_context': context[0],
+            'largest_context': max(context), **add(replies), 'first': replies[0][0].isoformat(),
+            'last': replies[-1][0].isoformat(), 'models': models}
+
+if a.json:
+    print(json.dumps([{'id': agent, 'description': about[agent][0], 'type': about[agent][1], 'session': about[agent][2],
+                       **total(sorted((r for p in by.values() for r in p), key=lambda r: r[0])),
+                       'parts': [{'part': n, **total(by[n])} for n in sorted(by)]}
+                      for agent, by in sorted(parts.items())]))
+    sys.exit()
+if not groups: sys.exit('nothing logged in that range')
+print(f'since {start.astimezone():%Y-%m-%d %H:%M}\n')
+table(sorted(groups.items(), key=(lambda x: x[0]) if a.by in ('hour', 'day') else (lambda x: -x[1]['weighted'])), a.by)
+print()
+table(sorted(who.items(), key=lambda x: -x[1]['weighted']), 'who', a.top)
