@@ -20,7 +20,7 @@ const args = process.argv.slice(2);
 const own = args.includes("--") ? args.slice(0, args.indexOf("--")) : args;
 
 if (own.includes("--help") || own.includes("-h")) {
-  console.log(readFileSync(import.meta.path, "utf8").split("\n").slice(1, 17).join("\n"));
+  console.log(readFileSync(import.meta.path, "utf8").split("\n").slice(1, 15).join("\n"));
   process.exit(2);
 }
 
