@@ -55,7 +55,7 @@ test("orchestrate skill: provider-neutral, contract briefs, commits and wip rule
   expect(text).toContain("COMMITS: repo commit rules, restated");
   expect(text).toMatch(/### 5b\. Commit as work is done[\s\S]*## 6\. Close the loop/);
   expect(text).toContain("Everything is already committed (section 5b)");
-  expect(text).toContain("Push verified work to `wip/<step>`");
+  expect(text).toMatch(/Push work to `wip\/<step>` \(wip branches may hold unverified work; main never/);
   // routing is by capability through work-run, never by vendor
   expect(text).toContain("work-run --suggest");
   expect(text).toContain("work-run --detect");
