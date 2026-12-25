@@ -49,6 +49,7 @@ Each brief is a contract a worker can do with no conversation history:
 ```
 GOAL: one sentence
 CRITIC: go | changed: <what> | not needed: <why>   (the design this rests on)
+SIZE: tests=N files=M   (N = new tests; `tests=0` for research and docs)
 INPUTS: working files for this run (exact paths) · reference (KB ids, conventions, decisions)
 DO NOT LOAD: what an eager worker would wrongly read (other modules, generated dirs, history)
 TASK: numbered concrete steps
@@ -58,7 +59,7 @@ COMMITS: repo commit rules, restated (granular, one line, no co-author)
 OUT OF SCOPE: what not to touch
 ```
 
-- Budget: the brief plus its inputs should stay under about 8k tokens. Over that, split the slice or point at KB ids instead of pasting.
+- Budget: the brief plus its inputs should stay under about 8k tokens. Over that, split the slice or point at KB ids instead of pasting. Size, hook-enforced: a typist takes at most 12 new tests in one test file, a coder fewer than 15 unless the brief has a line `SPLIT: no, REASON`.
 - Name exact file paths so the worker does not explore. Copy the KB rule into every brief: "before reading a source file call kb_outline/kb_def, then read only the line ranges needed".
 - Walk test before dispatch: could a worker with no memory do this from the brief alone? If it must guess, the brief is not done.
 - Show the plan (brief titles + the provider/model you will route each to) to the user before dispatching anything non-trivial.

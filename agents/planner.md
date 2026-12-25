@@ -29,7 +29,7 @@ Without that word, do not start. With critic points to work in instead, revise t
 - Hand the tests to the critic with, per piece, two plausible wrong versions and the test that catches each, and where each expected value comes from. You do not decide that they pass.
 - Commit it: one logical change per commit, following the repo's commit rules (`AGENTS.md`, commit hook): one line, no body, no trailers, no AI attribution, never `--no-verify`. No push.
 - `kb_put` one entry for continuity: goal, decisions, piece list, open questions.
-- Return one ready brief per piece in the format of section 3 of the skill: signature, its tests, allowed files, gate command, model size.
+- Return one ready brief per piece in the format of section 3 of the skill: signature, its tests, allowed files, gate command, model size. Each brief, also the "one brief is enough" one, has the line `SIZE: tests=N files=M` (N = new tests, `tests=0` for research and docs) and stays within the skill's size limits.
 
 If the code contradicts the approved design, do not bend it: stop and report.
 
