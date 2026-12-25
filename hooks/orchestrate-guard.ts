@@ -4,9 +4,10 @@
 //   UserPromptSubmit     the user typed `/orchestrate`            -> mode ON  (also covers slash-command use)
 //                        the user typed `/orchestrate-off`        -> mode OFF for this session
 //   PreToolUse           Edit|Write|MultiEdit|NotebookEdit|Bash   -> deny file writes in the MAIN session
-// Subagents are never affected: hook input carries agent_id only when the call happens inside a subagent.
+//                        Agent                                    -> deny worker jobs over the size limits
+// Hook input carries agent_id only when the call happens inside a subagent.
 // State: ~/.kb/state/orchestrate/<session_id> holds an ISO timestamp while the mode is on.
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, posix } from "node:path";
 
@@ -49,6 +50,57 @@ export const DENY_EDIT =
   "Orchestrator mode is on: the main session does not edit files. Delegate the change with `work-run` (pick the provider with `work-run --suggest KIND`) or a worker subagent. Only the user can turn this off with /orchestrate-off.";
 export const DENY_SHELL =
   "Orchestrator mode is on: shell writes to project files are not allowed in the main session (writes under /tmp, $TMPDIR and the session scratchpad are fine). Delegate the change with `work-run` (pick the provider with `work-run --suggest KIND`) or a worker subagent. Only the user can turn this off with /orchestrate-off.";
+
+// ---- size limits for worker jobs ---------------------------------------------------------------
+
+export const LIMITS = {
+  /** A job with this many new tests or more is too big for the agent. */
+  refuseTestsAt: { coder: 15, "general-purpose": 15, typist: 13 },
+  typistFiles: 1,
+};
+
+type Worker = keyof typeof LIMITS.refuseTestsAt;
+const isWorker = (t: unknown): t is Worker => typeof t === "string" && Object.hasOwn(LIMITS.refuseTestsAt, t);
+
+const SIZE = /SIZE:[ \t]*tests=(\d+|\?)[ \t]+files=(\d+)/;
+/** At the start of a line or right after the SIZE entry, so that a brief which only quotes the form does not count. */
+const SPLIT = /(?:^|files=\d+[.;,]?)[ \t]*SPLIT:[ \t]*no,[ \t]*(\S.*)/m;
+
+/** What the SIZE line of a brief or message gets wrong for this agent, else null. */
+function sizeProblem(type: Worker, text: string): string | null {
+  const size = SIZE.exec(text);
+  if (!size) return `This ${type} job has no size line. Add \`SIZE: tests=N files=M\` (N = new tests, ? if unknown) and send it again.`;
+  const [, tests, files] = size;
+  const at = LIMITS.refuseTestsAt[type];
+  const tooMany = tests === "?" || Number(tests) >= at;
+  if (type === "typist") {
+    if (tooMany) return `SIZE says tests=${tests}, and a typist takes at most ${at - 1} new tests. Split the job over several typists.`;
+    if (Number(files) > LIMITS.typistFiles) return `SIZE says files=${files}, and a typist takes one test file. Give each file its own typist.`;
+  } else if (tooMany && !SPLIT.test(text)) {
+    return `SIZE says tests=${tests}, and a ${type} takes fewer than ${at} new tests. Split the job, or add a line \`SPLIT: no, REASON\`.`;
+  }
+  return null;
+}
+
+/** Keep every accepted SPLIT, so the exceptions can be looked at later. */
+function logSplit(type: Worker, text: string, description: unknown, dir: string): void {
+  const reason = type !== "typist" && SPLIT.exec(text)?.[1].trim();
+  if (!reason) return;
+  mkdirSync(dir, { recursive: true });
+  appendFileSync(join(dir, "split-log.jsonl"), JSON.stringify({ time: new Date().toISOString(), description: String(description ?? ""), reason }) + "\n");
+}
+
+function checkSpawn(toolInput: Record<string, unknown>, dir: string): string | null {
+  const type = toolInput.subagent_type || "general-purpose";
+  const prompt = toolInput.prompt;
+  if (!isWorker(type) || typeof prompt !== "string") return null;
+  const problem = sizeProblem(type, prompt);
+  if (problem) return problem;
+  if (type === "typist" && !(prompt.includes("READ:") && prompt.includes("CHECK:")))
+    return "A typist brief needs `READ:` and `CHECK:`. Add what to read and the command that proves the result, then send it again.";
+  logSplit(type, prompt, toolInput.description, dir);
+  return null;
+}
 
 // ---- shell write detection ---------------------------------------------------------------------
 
@@ -351,6 +403,7 @@ export function handle(input: HookInput, dir: string = stateDir()): string | nul
       if (input.agent_id) return null; // subagents are unaffected
       if (!isOn(input.session_id, dir)) return null;
       if (EDIT_TOOLS.has(input.tool_name ?? "")) return DENY_EDIT;
+      if (input.tool_name === "Agent") return checkSpawn(input.tool_input ?? {}, dir);
       if (input.tool_name === "Bash" && bashWritesFiles(String(input.tool_input?.command ?? ""), input.scratchpad_dir ? [input.scratchpad_dir] : [])) return DENY_SHELL;
       return null;
     }

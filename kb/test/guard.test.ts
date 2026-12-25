@@ -268,6 +268,59 @@ describe("bashWritesFiles", () => {
   });
 });
 
+const brief = (size: string, rest = "") => `GOAL: x\n${size}\n${rest}`;
+const typistBrief = (size: string) => brief(size, "READ: a.ts\nCHECK: bun test");
+const spawn = (subagent_type: string | undefined, prompt: string) => handle(pre("Agent", { description: "job", subagent_type, prompt }), dir);
+
+describe("size limits on a new worker", () => {
+  beforeEach(turnOn);
+
+  test("jobs within the limits, and other agents, pass", () => {
+    const ok: [string | undefined, string][] = [
+      ["coder", brief("SIZE: tests=0 files=2")],
+      ["coder", brief("CRITIC: ok. SIZE: tests=14 files=9.")],
+      [undefined, brief("SIZE: tests=3 files=1")],
+      ["typist", typistBrief("SIZE: tests=12 files=1")],
+      ["coder", brief("SIZE: tests=40 files=3", "SPLIT: no, one table of cases")],
+      ["general-purpose", brief("SIZE: tests=? files=1 SPLIT: no, research only")],
+      ["planner", "no size"],
+      ["critic", "no size"],
+      ["verifier", "no size"],
+    ];
+    for (const [type, prompt] of ok) expect([type, prompt, spawn(type, prompt)]).toEqual([type, prompt, null]);
+  });
+
+  test("jobs over the limits or without their lines are refused", () => {
+    const bad: [string | undefined, string, string][] = [
+      ["coder", brief("no size"), "no size line"],
+      [undefined, brief("SIZE: tests=N files=M"), "no size line"],
+      ["coder", brief("SIZE: tests=15 files=1"), "tests=15"],
+      ["coder", brief("SIZE: tests=? files=1"), "tests=?"],
+      ["general-purpose", brief("SIZE: tests=30 files=1", "SPLIT: no,"), "tests=30"],
+      ["coder", brief("SIZE: tests=30 files=1", "Refused unless it has `SPLIT: no, REASON`."), "tests=30"],
+      ["typist", typistBrief("SIZE: tests=13 files=1"), "at most 12"],
+      ["typist", typistBrief("SIZE: tests=? files=1"), "at most 12"],
+      ["typist", typistBrief("SIZE: tests=20 files=1\nSPLIT: no, small"), "at most 12"],
+      ["typist", typistBrief("SIZE: tests=5 files=2"), "files=2"],
+      ["typist", brief("SIZE: tests=5 files=1", "CHECK: bun test"), "READ:"],
+      ["typist", brief("SIZE: tests=5 files=1", "READ: a.ts"), "CHECK:"],
+    ];
+    for (const [type, prompt, why] of bad) expect([prompt, spawn(type, prompt)]).toEqual([prompt, expect.stringContaining(why)]);
+  });
+
+  test("every accepted SPLIT is logged with time, description and reason", () => {
+    spawn("coder", brief("SIZE: tests=2 files=1"));
+    spawn("coder", brief("SIZE: tests=20 files=1", "SPLIT: no, one table"));
+    spawn("coder", brief("no size", "SPLIT: no, refused anyway"));
+    spawn("coder", brief("SIZE: tests=? files=1", "SPLIT: no, unknown yet"));
+    const log = readFileSync(join(dir, "split-log.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    expect(log).toEqual([
+      { time: expect.stringMatching(/^\d{4}-\d\d-\d\dT/), description: "job", reason: "one table" },
+      { time: expect.stringMatching(/^\d{4}-\d\d-\d\dT/), description: "job", reason: "unknown yet" },
+    ]);
+  });
+});
+
 describe("hook process", () => {
   async function run(input: object) {
     const p = Bun.spawn(["bun", guard], { env: { ...process.env, KB_HOME: dir }, stdin: new Response(JSON.stringify(input)), stdout: "pipe", stderr: "pipe" });
