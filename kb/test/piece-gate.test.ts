@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { countTests, run } from "../../bin/piece-gate-lib.ts";
@@ -278,5 +279,214 @@ describe("piece-gate", () => {
     );
     expect(r.stdout).toStartWith("GATE pass add");
     expect(r.status).toBe(0);
+  });
+});
+
+/** The record the gate's last output line points to. */
+function recordOf(r: ReturnType<typeof gate>): Record<string, any> {
+  const path = /^record: (.*)$/.exec(r.stdout.split("\n").at(-1)!)![1]!;
+  expect(dirname(path)).toBe(join(repo, ".git", "gate"));
+  return JSON.parse(readFileSync(path, "utf8"));
+}
+
+const sha256 = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
+
+/** A test command that runs `script` first, then reports passing tests. */
+function actingTests(script: string): string[] {
+  write(fake, `${script}\nprocess.stdout.write(${JSON.stringify(CARGO_OK)});\n`);
+  return [process.execPath, fake];
+}
+
+describe("piece-gate record", () => {
+  test("is written for pass, review and fail, with a log that matches its hash", () => {
+    commit({ "src/lib.rs": DONE, "tests/add.rs": UNIGNORED });
+    const passed = gate();
+    const record = recordOf(passed);
+    expect(record).toMatchObject({
+      result: "pass",
+      check: null,
+      reason: null,
+      piece: "add",
+      base,
+      head: git("rev-parse", "HEAD"),
+      tree: git("rev-parse", "HEAD^{tree}"),
+      worktree: repo,
+      command: [process.execPath, fake],
+      exit_code: 0,
+      passed: 3,
+      failed: 0,
+      ignored: 1,
+      failed_tests: [],
+      changed_tests: [],
+    });
+    expect(record.args).toContain("--tests");
+    expect(Date.parse(record.finished)).toBeGreaterThanOrEqual(Date.parse(record.started));
+    expect(readFileSync(record.log, "utf8")).toBe(CARGO_OK);
+    expect(record.log_sha256).toBe(sha256(record.log));
+    expect(git("status", "--porcelain")).toBe("");
+
+    const failed = recordOf(gate(fakeTests("test t::a ... FAILED\ntest result: FAILED. 3 passed; 1 failed; 0 ignored\n", 101)));
+    expect(failed).toMatchObject({ result: "fail", check: "tests", reason: "test command exited 101", exit_code: 101, failed: 1, failed_tests: ["t::a"] });
+    expect(failed.log_sha256).toBe(sha256(failed.log));
+
+    commit({ "tests/add.rs": UNIGNORED.replace("add(1, 2), 3", "add(2, 1), 3") });
+    const reviewed = recordOf(gate());
+    expect(reviewed).toMatchObject({ result: "review", changed_tests: ["test changed: +1 -2 tests/add.rs"] });
+    expect(reviewed.log_sha256).toBe(sha256(reviewed.log));
+    // Earlier logs are kept.
+    expect(readFileSync(record.log, "utf8")).toBe(CARGO_OK);
+  });
+
+  test("has null test fields when the run stops before the tests", () => {
+    commit({ "src/lib.rs": DONE, "tests/add.rs": UNIGNORED });
+    put("src/new.rs", "x");
+    expect(recordOf(gate())).toMatchObject({
+      result: "fail",
+      check: "tree",
+      command: null,
+      exit_code: null,
+      passed: null,
+      failed: null,
+      ignored: null,
+      failed_tests: null,
+      log: null,
+      log_sha256: null,
+    });
+  });
+
+  test("that cannot be written fails the gate", () => {
+    commit({ "src/lib.rs": DONE, "tests/add.rs": UNIGNORED });
+    writeFileSync(join(repo, ".git", "gate"), "not a directory");
+    expect(gate().code).toBe(1);
+  });
+});
+
+describe("piece-gate tested code", () => {
+  beforeEach(() => commit({ "src/lib.rs": DONE, "tests/add.rs": UNIGNORED }));
+
+  test("fails tests that ran on another tree or a dirty copy, passes HEAD's tree", () => {
+    const tree = git("rev-parse", "HEAD^{tree}");
+    const other = git("rev-parse", `${base}^{tree}`);
+    const remote = (...trees: string[]) => gate(fakeTests(CARGO_OK + trees.map((t) => `\nREMOTE name=add tree=${t}\n`).join("")));
+    expect(remote(tree).code).toBe(0);
+    for (const trees of [[other], ["dirty"], [""], [tree, other]]) expectFail(remote(...trees), "remote", "another tree than HEAD");
+  });
+
+  test("fails when HEAD moved during the run", () => {
+    const moved = actingTests(`require("node:child_process").spawnSync("git", ["commit", "--allow-empty", "-qm", "during"]);`);
+    const before = git("rev-parse", "HEAD");
+    const r = gate(moved);
+    expectFail(r, "recheck", "tree changed during the run", "HEAD moved");
+    expect(git("rev-parse", "HEAD")).not.toBe(before);
+    expect(recordOf(r)).toMatchObject({ result: "fail", check: "recheck", head: before, passed: 3 });
+  });
+
+  test("fails when the tree was edited during the run", () => {
+    const edits = actingTests(`require("node:fs").writeFileSync("src/lib.rs", "x");`);
+    expectFail(gate(edits), "recheck", "tree changed during the run", "src/lib.rs");
+  });
+});
+
+describe("piece-gate --suite", () => {
+  const FINISHED = DONE.replace("todo!() // piece: add-more", "a - b");
+  const RUN = "running 3 tests\ntest t::old ... FAILED\ntest t::b ... ok\ntest t::c ... ok\ntest result: FAILED. 2 passed; 1 failed; 0 ignored\n";
+
+  beforeEach(() => commit({ "src/lib.rs": FINISHED, "tests/add.rs": "// all tests on\n", ".kb/kb.jsonl": "piece: add todo!()\n" }));
+
+  function suite(output = CARGO_OK, code = 0, known: string[] = [], tests = "2") {
+    const flags = known.length ? ["--known-failing", ...known] : [];
+    return run(["--suite", "--base", base, "--tests", tests, ...flags, "--", ...fakeTests(output, code)], repo, process.env);
+  }
+
+  function suiteFails(r: ReturnType<typeof gate>, check: string, ...parts: string[]): void {
+    expect(r.code).toBe(1);
+    expect(r.stdout.split("\n")[0]).toBe("GATE fail suite");
+    expect(r.stdout).toContain(`check: ${check}:`);
+    for (const p of parts) expect(r.stdout).toContain(p);
+  }
+
+  test("passes a whole branch without scope or signature checks and records it", () => {
+    commit({ "other/file.rs": "pub fn x() {}\n" });
+    const r = suite();
+    expect(r.code).toBe(0);
+    expect(r.stdout.split("\n")[0]).toBe("GATE pass suite");
+    expect(recordOf(r)).toMatchObject({ result: "pass", piece: null, passed: 3, changed_tests: null });
+  });
+
+  test("fails a marker or an unfinished line in any tracked file, and a dirty tree", () => {
+    commit({ "docs/x.md": "// piece: other\n", "src/later.rs": "fn f() { unimplemented!() }\n" });
+    suiteFails(suite(), "finished", "docs/x.md:1: // piece: other", "src/later.rs:1:");
+    put("src/new.rs", "x");
+    suiteFails(suite(), "tree", "src/new.rs");
+  });
+
+  test("still fails a failing test or too few tests without --known-failing", () => {
+    suiteFails(suite(RUN, 101), "tests", "exited 101", "failed: t::old");
+    suiteFails(suite(CARGO_OK, 0, [], "4"), "tests", "need 4");
+  });
+
+  test("known failures give their own result and exit code, listed and recorded", () => {
+    const r = suite(RUN, 101, ["t::old"]);
+    expect(r.code).toBe(4);
+    expect(r.stdout.split("\n").slice(0, 3)).toEqual(["GATE pass with known failures", "tests: 2 passed, 0 ignored (need 2)", "known failure: t::old"]);
+    expect(recordOf(r)).toMatchObject({ result: "pass with known failures", exit_code: 101, failed: 1, known_failures: ["t::old"] });
+  });
+
+  test("lists every known failure, past the line limit", () => {
+    const names = Array.from({ length: 20 }, (_, i) => `t::n${i}`);
+    const out = `${names.map((n) => `test ${n} ... FAILED\n`).join("")}test result: FAILED. 2 passed; 20 failed; 0 ignored\n`;
+    const r = suite(out, 101, names);
+    expect(r.code).toBe(4);
+    for (const n of names) expect(r.stdout.split("\n")).toContain(`known failure: ${n}`);
+  });
+
+  test("says when a known failure passes, and never exits 0 with --known-failing", () => {
+    const r = suite(RUN, 101, ["t::old", "t::b", "t::gone"]);
+    expect(r.code).toBe(4);
+    expect(r.stdout).toContain("known failing test passed: t::b");
+    expect(r.stdout).toContain("known failing test did not fail (passed or not run): t::gone");
+    expect(recordOf(r).known_failures).toEqual(["t::old"]);
+    const none = suite(CARGO_OK, 0, ["t::old"]);
+    expect(none.code).toBe(4);
+    expect(none.stdout).toStartWith("GATE pass with known failures");
+  });
+
+  test("fails a known failure plus one new failure", () => {
+    const out = RUN.replace("test t::b ... ok", "test t::new ... FAILED").replace("2 passed; 1 failed", "1 passed; 2 failed");
+    const r = suite(out, 101, ["t::old"], "1");
+    suiteFails(r, "tests", "1 failed test(s) not in --known-failing", "failed: t::new");
+    expect(r.stdout).not.toContain("failed: t::old");
+    expect(recordOf(r)).toMatchObject({ result: "fail", failed_tests: ["t::old", "t::new"] });
+  });
+
+  test("fails when the named failures do not add up to the failed count", () => {
+    // Two binaries with a test of the same name, or a failure the output does not name.
+    suiteFails(suite(`${RUN}${RUN}`, 101, ["t::old"]), "tests", "2 test(s) failed but 1 named");
+    suiteFails(suite(RUN.replace("1 failed", "2 failed"), 101, ["t::old"]), "tests", "2 test(s) failed but 1 named");
+  });
+
+  test("fails a run that broke outside the known failures", () => {
+    const known = ["t::old"];
+    suiteFails(suite(`${RUN}running 4 tests\nerror: test failed (signal: 11)\n`, 101, known), "tests", "gave no result");
+    suiteFails(suite("(fail) t::old\n 2 pass\n 1 fail\n 1 error\n", 1, known), "tests", "errors outside the tests");
+    suiteFails(suite(RUN, 124, known), "tests", "exited 124");
+    suiteFails(suite(CARGO_OK, 101, known), "tests", "exited 101");
+    suiteFails(suite("error: could not compile\n", 101, known), "tests", "exited 101");
+  });
+
+  test("exits 2 on flags that do not belong to the mode", () => {
+    const ok = ["--suite", "--base", base, "--tests", "1"];
+    const piece = ["--piece", "add", "--base", base, "--allow", "src", "--tests", "1"];
+    for (const flags of [
+      [...ok, "--piece", "add"],
+      [...ok, "--allow", "src"],
+      [...ok, "--test-file", "tests/add.rs"],
+      [...ok, "--signature", "x"],
+      [...ok, "--unfinished", "x"],
+      [...ok, "--known-failing"],
+      [...piece, "--known-failing", "t::old"],
+    ]) {
+      expect(run([...flags, "--", "true"], repo, process.env).code).toBe(2);
+    }
   });
 });
