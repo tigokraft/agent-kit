@@ -142,7 +142,8 @@ function checkMessage(input: HookInput, dir: string): string | null {
 
 // ---- new tests written inside a worker ----------------------------------------------------------
 
-const TEST_MARKER = /^[ \t]*(#\[test\]|test\(|it\()/gm;
+/** Rust `#[..test]` attributes, JS `test`/`it` (also `.each`), Python, Go, Java and Swift test forms. */
+const TEST_MARKER = /^[ \t]*(?:#\[(?:\w+::)*\w*test[\](]|(?:test|it)(?:\.each)?\(|(?:async )?def test_|func Test|@Test\b)/gm;
 const countTests = (text: unknown) => (typeof text === "string" ? (text.match(TEST_MARKER)?.length ?? 0) : 0);
 
 /** Markers in the present file, 0 when there is none. */

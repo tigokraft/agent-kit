@@ -388,6 +388,16 @@ describe("new tests written inside a worker", () => {
     expect(inWorker("typist", "t1", "MultiEdit", { file_path: "/p/a.test.ts", edits: [{ old_string: "x", new_string: tests(1) }] })).toEqual(refused);
   });
 
+  test("test markers of the other languages are counted, look-alikes are not", () => {
+    const marks = ["#[test]", "#[tokio::test]", '#[tokio::test(flavor = "multi_thread")]', "test.each([1])(", "it.each(t)(", "def test_a():", "async def test_a():", "func TestA(t) {", "@Test"];
+    const others = ["#[cfg(test)]", "contest(", "submit(", "def testing():", "func testA() {", "@testable import A", "// test("];
+    [...marks, ...others].forEach((mark, i) => {
+      agentFiles(`m${i}`, "coder", "SIZE: tests=3 files=1");
+      const reply = inWorker("coder", `m${i}`, "Edit", { file_path: "/p/a", old_string: "x", new_string: `  ${mark}\n`.repeat(15) });
+      expect([mark, reply !== null]).toEqual([mark, marks.includes(mark)]);
+    });
+  });
+
   test("an accepted SPLIT in the worker's own brief lifts the limit for a coder only", () => {
     agentFiles("c1", "coder", "SIZE: tests=30 files=1\nSPLIT: no, one table");
     agentFiles("t1", "typist", "SPLIT: no, one table");
