@@ -8,8 +8,8 @@ claude-usage --top 30        more rows
 claude-usage --json          one object per worker: tokens by kind, per model and per part (a part starts at each
                              message the orchestrator sends to resume the worker)
 claude-usage --agent ID      only this worker (ID or its start; repeatable); all time unless --since is given
-Weighted tokens: one unit = one fresh input token at that model's own rate. Cache read 0.1, cache write 1.25 (5 min)
-or 2 (1 h), output 5. It compares work done on the same model; it is not money and not the plan's own limit meter.
+Weighted tokens: one unit = one fresh input token at that model's own rate. Cache read 0.1 (Sonnet 5.6 and Opus 5.6:
+0.05), cache write 1.25 (5 min) or 2 (1 h), output 5. It compares work done on the same model; it is not money and not the plan's own limit meter.
 Reload: cache writes that rebuilt a context already paid for, because a wait of over 5 minutes let it expire."""
 import argparse, collections, datetime as D, glob, json, os, re, sys
 ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -68,7 +68,8 @@ for when, u, model, sub, session, name, agent, part in sorted(seen.values(), key
     wr, rd = u.get('cache_creation_input_tokens') or 0, u.get('cache_read_input_tokens') or 0
     hour = (u.get('cache_creation') or {}).get('ephemeral_1h_input_tokens') or 0
     fresh, out = u.get('input_tokens') or 0, u.get('output_tokens') or 0
-    weighted = fresh + 1.25 * (wr - hour) + 2 * hour + .1 * rd + 5 * out
+    read = .05 if model.startswith(('claude-sonnet-5-6', 'claude-opus-5-6')) else .1
+    weighted = fresh + 1.25 * (wr - hour) + 2 * hour + read * rd + 5 * out
     if sub: parts[agent][part].append((when, model, fresh, rd, wr - hour, hour, out, weighted))
     waited = (when - last[name]).total_seconds() if name in last else 0
     again = wr if waited > 300 and wr > 20000 and wr > .5 * (wr + rd) else 0
