@@ -397,6 +397,11 @@ describe("piece-gate tested code", () => {
     expect(recordOf(r)).toMatchObject({ result: "fail", check: "recheck", head: before, passed: 3 });
   });
 
+  test("fails a piece whose run broke although it exited 0 with enough tests passed", () => {
+    const out = `running 3 tests\n${CARGO_OK}running 4 tests\nrunning 1 test\nrunning 1 test\n`;
+    expectFail(gate(fakeTests(out)), "tests", "gave no result");
+  });
+
   test("fails when the tree was edited during the run", () => {
     const edits = actingTests(`require("node:fs").writeFileSync("src/lib.rs", "x");`);
     expectFail(gate(edits), "recheck", "tree changed during the run", "src/lib.rs");
@@ -495,6 +500,12 @@ describe("piece-gate --suite", () => {
     suiteFails(suite(RUN, 124, known), "tests", "exited 124");
     suiteFails(suite(CARGO_OK, 101, known), "tests", "exited 101");
     suiteFails(suite("error: could not compile\n", 101, known), "tests", "exited 101");
+  });
+
+  test("fails a run that broke although it exited 0 with enough tests passed", () => {
+    const ok = "running 3 tests\ntest result: ok. 3 passed; 0 failed; 0 ignored\n";
+    suiteFails(suite(`${ok}running 4 tests\nerror: test failed (signal: 11)\n`), "tests", "gave no result");
+    suiteFails(suite(" 3 pass\n 0 fail\n 1 error\n"), "tests", "errors outside the tests");
   });
 
   test("exits 2 on flags that do not belong to the mode", () => {

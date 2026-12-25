@@ -395,6 +395,12 @@ function unexplained(output: string, a: GateArgs, record: GateRecord): string {
   const other = names.filter((n) => !a.knownFailing.includes(n));
   if (other.length) return `${other.length} failed test(s) not in --known-failing`;
   if (names.length !== record.failed) return `${record.failed} test(s) failed but ${names.length} named`;
+  return "";
+}
+
+/** Signs that part of the run broke without showing up in the counts, or "" if there are none. */
+function crashed(output: string): string {
+  const text = plain(output);
   const started = text.match(/^running \d+ tests?$/gm)?.length ?? 0;
   if (started > (text.match(/^test result: /gm)?.length ?? 0)) return "a test binary started and gave no result";
   if (/^ *[1-9]\d* errors?$/m.test(text)) return "the test run reports errors outside the tests";
@@ -409,8 +415,7 @@ function judgeTests(run: { output: string; error?: Error }, a: GateArgs, record:
   // 124 and up: timeout, command not run, killed, lost ssh connection.
   else if (signal || (code !== 0 && (!known || code! >= 124))) reason = `test command ${signal ? `killed by ${signal}` : `exited ${code}`}`;
   else if (passed === null) reason = "no test count in the output (cargo or bun)";
-  else if (known) reason = unexplained(run.output, a, record);
-  else if (failed! > 0) reason = `${failed} test(s) failed`;
+  else reason = crashed(run.output) || (known ? unexplained(run.output, a, record) : failed! > 0 ? `${failed} test(s) failed` : "");
   if (!reason && passed! < a.tests) reason = `only ${passed} test(s) passed, need ${a.tests}`;
   if (!reason) return;
   const names = record.failed_tests!.filter((n) => !a.knownFailing.includes(n));
