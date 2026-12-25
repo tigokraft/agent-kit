@@ -4,10 +4,10 @@
 //   UserPromptSubmit     the user typed `/orchestrate`            -> mode ON  (also covers slash-command use)
 //                        the user typed `/orchestrate-off`        -> mode OFF for this session
 //   PreToolUse           Edit|Write|MultiEdit|NotebookEdit|Bash   -> deny file writes in the MAIN session
-//                        Agent                                    -> deny worker jobs over the size limits
+//                        Agent|SendMessage                        -> deny worker jobs over the size limits
 // Hook input carries agent_id only when the call happens inside a subagent.
 // State: ~/.kb/state/orchestrate/<session_id> holds an ISO timestamp while the mode is on.
-import { appendFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, posix } from "node:path";
 
@@ -20,6 +20,7 @@ export interface HookInput {
   tool_input?: Record<string, unknown>;
   prompt?: string;
   scratchpad_dir?: string;
+  transcript_path?: string;
 }
 
 export const EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
@@ -57,6 +58,8 @@ export const LIMITS = {
   /** A job with this many new tests or more is too big for the agent. */
   refuseTestsAt: { coder: 15, "general-purpose": 15, typist: 13 },
   typistFiles: 1,
+  /** A follow-up message longer than this is a new job and needs a SIZE line. */
+  messageChars: 1000,
 };
 
 type Worker = keyof typeof LIMITS.refuseTestsAt;
@@ -99,6 +102,37 @@ function checkSpawn(toolInput: Record<string, unknown>, dir: string): string | n
   if (type === "typist" && !(prompt.includes("READ:") && prompt.includes("CHECK:")))
     return "A typist brief needs `READ:` and `CHECK:`. Add what to read and the command that proves the result, then send it again.";
   logSplit(type, prompt, toolInput.description, dir);
+  return null;
+}
+
+/** Where Claude Code keeps the logs and meta files of this session's subagents. */
+function subagentsDir(input: HookInput): string | null {
+  const t = input.transcript_path;
+  if (!t) return null;
+  return basename(dirname(t)) === "subagents" ? dirname(t) : join(t.replace(/\.jsonl$/, ""), "subagents");
+}
+
+/** The type of an earlier worker, from `agent-ID.meta.json`; an unknown target throws or gives undefined. */
+function targetType(input: HookInput, to: unknown): unknown {
+  const logs = subagentsDir(input);
+  if (!logs || typeof to !== "string" || !/^[\w-]+$/.test(to)) return undefined;
+  const meta = join(logs, `agent-${to}.meta.json`);
+  return existsSync(meta) ? JSON.parse(readFileSync(meta, "utf8")).agentType : undefined;
+}
+
+function checkMessage(input: HookInput, dir: string): string | null {
+  const t = input.tool_input ?? {};
+  const message = t.message ?? t.content;
+  if (typeof message !== "string") return null;
+  const type = targetType(input, t.to ?? t.recipient);
+  if (!isWorker(type)) return null;
+  if (!SIZE.test(message))
+    return message.length > LIMITS.messageChars
+      ? `This message to a ${type} is over ${LIMITS.messageChars} characters and has no size line. Add \`SIZE: tests=N files=M\`, or shorten it.`
+      : null;
+  const problem = sizeProblem(type, message);
+  if (problem) return problem;
+  logSplit(type, message, t.summary, dir);
   return null;
 }
 
@@ -404,6 +438,7 @@ export function handle(input: HookInput, dir: string = stateDir()): string | nul
       if (!isOn(input.session_id, dir)) return null;
       if (EDIT_TOOLS.has(input.tool_name ?? "")) return DENY_EDIT;
       if (input.tool_name === "Agent") return checkSpawn(input.tool_input ?? {}, dir);
+      if (input.tool_name === "SendMessage") return checkMessage(input, dir);
       if (input.tool_name === "Bash" && bashWritesFiles(String(input.tool_input?.command ?? ""), input.scratchpad_dir ? [input.scratchpad_dir] : [])) return DENY_SHELL;
       return null;
     }

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DENY_EDIT, DENY_SHELL, bashWritesFiles, denyOutput, handle, isOn, isTempTarget, splitHeredocs, type HookInput } from "../../hooks/orchestrate-guard.ts";
 import { tmp } from "./helpers.ts";
@@ -318,6 +318,51 @@ describe("size limits on a new worker", () => {
       { time: expect.stringMatching(/^\d{4}-\d\d-\d\dT/), description: "job", reason: "one table" },
       { time: expect.stringMatching(/^\d{4}-\d\d-\d\dT/), description: "job", reason: "unknown yet" },
     ]);
+  });
+});
+
+/** A session log folder as Claude Code writes it: agent-ID.meta.json and agent-ID.jsonl under <session>/subagents. */
+function agentFiles(id: string, agentType: string, firstPrompt = "") {
+  const logs = join(dir, S, "subagents");
+  mkdirSync(logs, { recursive: true });
+  writeFileSync(join(logs, `agent-${id}.meta.json`), JSON.stringify({ agentType }));
+  const lines = [{ type: "attachment" }, { type: "user", message: { content: firstPrompt } }, { type: "user", isMeta: true, message: { content: "SPLIT: no, not the brief" } }];
+  writeFileSync(join(logs, `agent-${id}.jsonl`), lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
+}
+const transcript = () => ({ transcript_path: join(dir, `${S}.jsonl`) });
+
+describe("size limits on a follow-up message", () => {
+  test("long messages to workers need a size line, and a size line is held to the limits", () => {
+    turnOn();
+    for (const type of ["coder", "typist", "general-purpose", "planner"]) agentFiles(`a-${type}`, type);
+    agentFiles("a-broken", "coder");
+    writeFileSync(join(dir, S, "subagents", "agent-a-broken.meta.json"), "not json");
+    const send = (to: string, message: string) => {
+      try {
+        return handle(pre("SendMessage", { to, summary: "next", message }, transcript()), dir);
+      } catch {
+        return null; // an error inside the hook allows the call
+      }
+    };
+    const long = "x".repeat(1001);
+    const ok: [string, string][] = [
+      ["a-coder", "carry on"],
+      ["a-coder", "x".repeat(1000)],
+      ["a-coder", `${long}\nSIZE: tests=4 files=1`],
+      ["a-typist", `${long}\nSIZE: tests=12 files=1`],
+      ["a-planner", long],
+      ["a-unknown", long],
+      ["a-broken", long],
+      ["Some Peer [30a1b0]", long],
+    ];
+    for (const [to, message] of ok) expect([to, send(to, message)]).toEqual([to, null]);
+    const bad: [string, string, string][] = [
+      ["a-coder", long, "over 1000 characters"],
+      ["a-general-purpose", long, "over 1000 characters"],
+      ["a-coder", "SIZE: tests=15 files=1", "tests=15"],
+      ["a-typist", "SIZE: tests=13 files=1", "at most 12"],
+    ];
+    for (const [to, message, why] of bad) expect([to, send(to, message)]).toEqual([to, expect.stringContaining(why)]);
   });
 });
 
