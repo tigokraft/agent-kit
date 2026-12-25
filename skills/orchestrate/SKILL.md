@@ -66,6 +66,19 @@ OUT OF SCOPE: what not to touch
 - Every brief that rests on a design carries one line: `CRITIC: go | changed: <what> | not needed: <why>`.
 - If the user corrects a design, send the corrected design to the critic too before continuing.
 
+## 3c. Skeleton, then pieces
+
+For any task too big for one worker (more than one result, or about 3 files). A single small change goes straight to one brief.
+
+- **Decide first.** List what must be possible, from the user's words. Compare 2-3 designs on real examples. Mark each claim `checked` (file:line, test, source) or `assumed` with the reason. Then the critic (3b). For big designs send the user a short plain summary and carry on.
+- **Skeleton** (strong coding model): compiling types and signatures, unfinished bodies, tests in files of their own, one file per piece, each marked `#[ignore = "piece: NAME"]`, and one thin working path through the whole thing that every later piece also runs. It must build and be green.
+- **Test review** (fresh strong run, never the author): for each piece, name a plausible wrong body and the test that rejects it. No such test means the skeleton is not done. A test without an assertion counts as none.
+- **Pieces**: one file or one coherent result each, never a lone small function: starting a worker costs about 11k tokens. Small models get pieces a test fully describes; numerics, coupling and judgement go to a stronger one. The brief gives the signature, its tests, allowed files and the gate command. Dispatch pieces that share no files together.
+- **Gate**: run `piece-gate` yourself for each piece (`piece-gate --help`). On a pass do not read the diff. On a fail send the output back once; a second failure goes up a model.
+- A wrong signature or test is never patched by the piece worker: it stops, and the skeleton changes. A changed design means a new worker, never a redirected one.
+- **Continuity** is the code, the markers (`git grep 'piece: '` lists what is left) and one KB entry with goal, decisions, piece list and open questions. No separate state file.
+- **End**: no marker or unfinished body left, full test suite, one fresh review of the joined diff that looks at seams between pieces and at hard-coded answers. Only then merge to main.
+
 ## 4. Route and dispatch
 
 Split every step into small per-layer briefs (about 6 files or fewer, each compiling on its own) so a run finishes inside its timeout. Run independent briefs in parallel, each in its own worktree, up to the entry's `concurrency` in the catalog.
