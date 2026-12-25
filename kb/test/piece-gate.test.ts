@@ -495,6 +495,11 @@ describe("piece-gate --suite", () => {
     suiteFails(suite(RUN.replace("1 failed", "2 failed"), 101, ["t::old"]), "tests", "2 test(s) failed but 1 named");
   });
 
+  test("fails a known-failing name that also passed in the same run", () => {
+    const second = "running 1 test\ntest t::old ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored\n";
+    suiteFails(suite(`${RUN}${second}`, 101, ["t::old"]), "tests", "both failed and passed: t::old");
+  });
+
   test("fails a run that broke outside the known failures", () => {
     const known = ["t::old"];
     suiteFails(suite(`${RUN}running 4 tests\nerror: test failed (signal: 11)\n`, 101, known), "tests", "gave no result");

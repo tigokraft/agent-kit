@@ -395,6 +395,9 @@ function unexplained(output: string, a: GateArgs, record: GateRecord): string {
   const other = names.filter((n) => !a.knownFailing.includes(n));
   if (other.length) return `${other.length} failed test(s) not in --known-failing`;
   if (names.length !== record.failed) return `${record.failed} test(s) failed but ${names.length} named`;
+  const passed = passedNames(output);
+  const both = a.knownFailing.filter((n) => names.includes(n) && passed.has(n));
+  if (both.length) return `known-failing name both failed and passed: ${both.join(", ")}`;
   return "";
 }
 
@@ -429,13 +432,18 @@ function judgeTests(run: { output: string; error?: Error }, a: GateArgs, record:
   throw new Fail("tests", reason, [summary(a, record), ...names.map((n) => `failed: ${n}`), `log: ${record.log}`]);
 }
 
-/** Every known failure that failed, and every one that did not. */
-function knownLines(output: string, a: GateArgs, record: GateRecord): string[] {
+/** The names cargo and bun report as passed. */
+function passedNames(output: string): Set<string> {
   const text = plain(output);
-  const passed = new Set([
+  return new Set([
     ...[...text.matchAll(/^test (.+) \.\.\. ok$/gm)].map((m) => m[1]!),
     ...[...text.matchAll(/^\(pass\) (.+?)(?: \[[\d.]+ ?[mu]?s\])?$/gm)].map((m) => m[1]!),
   ]);
+}
+
+/** Every known failure that failed, and every one that did not. */
+function knownLines(output: string, a: GateArgs, record: GateRecord): string[] {
+  const passed = passedNames(output);
   return a.knownFailing.map((n) => {
     if (record.failed_tests!.includes(n)) return `known failure: ${n}`;
     return passed.has(n) ? `known failing test passed: ${n}` : `known failing test did not fail (passed or not run): ${n}`;
