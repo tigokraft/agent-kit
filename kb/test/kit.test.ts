@@ -42,6 +42,13 @@ test("verifier agent: Sonnet 5.6, no edit tools, no kb write", () => {
   expect(fm.tools).toBe("Read, Bash, Grep, Glob, mcp__kb__kb_map, mcp__kb__kb_search, mcp__kb__kb_get, mcp__kb__kb_outline, mcp__kb__kb_def, mcp__kb__kb_callers");
 });
 
+test("typist agent: Haiku 5.5, only Read, Edit, Write, Bash", () => {
+  const fm = frontmatter(read("agents/typist.md"));
+  expect(fm.name).toBe("typist");
+  expect(fm.model).toBe("claude-haiku-5-5");
+  expect(fm.tools).toBe("Read, Edit, Write, Bash");
+});
+
 test("orchestrate skill: provider-neutral, contract briefs, commits and wip rule", () => {
   const text = read("skills/orchestrate/SKILL.md");
   const fm = frontmatter(text);

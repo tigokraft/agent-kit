@@ -16,6 +16,7 @@ Agent tooling that works with any coding-agent CLI you have (Claude Code, Antigr
 | `agents/critic.md` | Claude Code only: read-only Opus design critic the orchestrator consults before briefing code on a technical decision. |
 | `agents/planner.md` | Claude Code only: Sonnet subagent that plans, then after the critic writes the skeleton and one brief per piece. |
 | `agents/verifier.md` | Claude Code only: Sonnet subagent without edit tools that checks a fixed commit and hands over evidence. |
+| `agents/typist.md` | Claude Code only: slim Haiku subagent that writes one fully described file; no search or KB tools. |
 | `install.sh` | Idempotent installer that wires the above into whichever of the six CLIs are installed. |
 
 ## Install
@@ -126,7 +127,7 @@ Exit codes: 0 ok, 1 agy failed (hand the brief to `coder`), 2 usage error. Defau
 
 ## Orchestrator mode
 
-`/orchestrate` (skill) makes the main session ask, hand out planning, coding and checking (`work-run` workers, or the `planner`, `coder`, `critic` and `verifier` subagents in Claude Code) and record knowledge, without writing code or running tests itself. It names no provider: it runs `work-run --detect`, then `work-run --suggest KIND` per slice, so it works the same with one provider (claude only, copilot only, ...) or several. Briefs are contracts (goal, inputs, do-not-load, task, outputs, check, commits, out of scope), and `work-run --step NAME` keeps each brief and report on disk under `.orchestrate/NAME/` (git-ignored) so any session or provider can resume (`work-run --steps`, `echo pass | work-run --check NAME`).
+`/orchestrate` (skill) makes the main session ask, hand out planning, coding and checking (`work-run` workers, or the `planner`, `coder`, `critic`, `verifier` and `typist` subagents in Claude Code) and record knowledge, without writing code or running tests itself. It names no provider: it runs `work-run --detect`, then `work-run --suggest KIND` per slice, so it works the same with one provider (claude only, copilot only, ...) or several. Briefs are contracts (goal, inputs, do-not-load, task, outputs, check, commits, out of scope), and `work-run --step NAME` keeps each brief and report on disk under `.orchestrate/NAME/` (git-ignored) so any session or provider can resume (`work-run --steps`, `echo pass | work-run --check NAME`).
 
 In Claude Code a guard hook enforces it: loading the `orchestrate` skill or typing `/orchestrate` switches it on (state file `~/.kb/state/orchestrate/<session_id>`), the user's `/orchestrate-off` switches it off, and while on, `PreToolUse` denies `Edit`/`Write`/`MultiEdit`/`NotebookEdit` and shell writes to project files (redirects, `rm`, `mv`, `cp`, `tee`, `sed -i`, `git apply`, inline `python -c`/`node -e` writers, ...) in the main session only. Shell writes whose targets are all under `/tmp`, `/private/tmp`, `$TMPDIR` or the session scratchpad are allowed (a command that also touches a project file is still denied); the `Write` tool stays denied everywhere. Subagent calls carry `agent_id` and are never touched. Heredoc bodies (briefs) are data, so `<`, `>` and `->` inside them are fine. Other CLIs have no such hook: the skill text is the only enforcement.
 
