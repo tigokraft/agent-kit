@@ -191,9 +191,11 @@ describe("job-score", () => {
   });
 
   test("repeated log lines of one reply are counted once", () => {
+    // Same reply, logged three times; the last line has the larger output, so its numbers win: $1 input + $8 output.
     const line = reply("r1", "m-a", 0, MILLION, 0, 0, 0, 0);
-    const w = world({ aaa1: [line, line, line] });
+    const last = reply("r1", "m-a", 0, MILLION, 0, 0, 0, MILLION);
+    const w = world({ aaa1: [line, line, last] });
     expect(w.add("j1", "aaa1").status).toBe(0);
-    expect(w.run("report").stdout).toContain("j1  code  cost $1.0000");
+    expect(w.run("report").stdout).toContain("j1  code  cost $9.0000");
   });
 });
