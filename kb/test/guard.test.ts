@@ -434,6 +434,7 @@ describe("new tests written inside a worker", () => {
     writeFileSync(old, tests(20));
     const heredoc = (head: string, body: string) => `${head}\n${body}\nEOF`;
     const diff = (plus: number, minus: number) => ["@@ -1 +1 @@", ...tests(minus).split("\n").map((l) => `-${l}`), ...tests(plus).split("\n").map((l) => `+${l}`)].join("\n");
+    const code20 = Array(20).fill("test(guard): x").join("\n");
     const cases: [string, boolean][] = [
       [heredoc("cat > new.test.ts <<'EOF'", tests(15)), true],
       [heredoc(`cat > ${old} <<EOF`, tests(35)), true],
@@ -447,6 +448,12 @@ describe("new tests written inside a worker", () => {
       [heredoc("cat <<EOF | tee old.test.ts", tests(34)), false],
       [heredoc("git apply <<'EOF'", diff(20, 20)), false],
       [`printf '${"test(\\n".repeat(20)}' > a.test.ts`, false],
+      [heredoc("git commit -F - <<'EOF'", code20), false],
+      [heredoc("git commit -m \"$(cat <<'EOF'", code20) + "\n)\"", false],
+      [heredoc("cat > /tmp/report.txt <<'EOF'", code20), false],
+      [heredoc("gh pr comment 1 --body-file - <<'EOF'", code20), false],
+      [heredoc("patch -p1 <<'EOF'", diff(15, 0)), true],
+      [`${heredoc("cat > new.test.ts <<'EOF'", tests(15))}\n&& git commit -m "$(cat <<'EOF'\nfix\nEOF\n)"`, true],
     ];
     cases.forEach(([command, over], i) => {
       agentFiles(`b${i}`, "coder", "SIZE: tests=3 files=1");

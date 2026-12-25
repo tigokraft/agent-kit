@@ -165,8 +165,16 @@ interface Target {
   append: boolean;
 }
 
-/** Per heredoc, in order: the file that `cat > F <<X` or `tee F <<X` writes, when it can be recognised. */
-function heredocTargets(text: string, cwd: string): (Target | null)[] {
+/**
+ * What a heredoc feeds: a `file` that `cat > F <<X` or `tee F <<X` writes; a `patch` (`patch`, `git apply`);
+ * `code` run by an interpreter; or `other` (`git commit -F -`, `gh`, a bare `cat <<X`, ...).
+ */
+type HeredocFeed = { kind: "file"; to: Target } | { kind: "patch" | "code" | "other" };
+
+const RUNNERS = new Set(["python", "python3", "node", "bun", "deno", "perl", "ruby", "sh", "bash"]);
+
+/** Per heredoc, in order: what it feeds, see `HeredocFeed`. */
+function heredocTargets(text: string, cwd: string): HeredocFeed[] {
   const segments: { words: string[]; to?: Target; heredocs: number; piped: boolean }[] = [{ words: [], heredocs: 0, piped: false }];
   const toks = tokenize(text);
   for (let i = 0; i < toks.length; i++) {
@@ -181,7 +189,7 @@ function heredocTargets(text: string, cwd: string): (Target | null)[] {
       if (next !== undefined) i++; // the word belongs to the redirect
     }
   }
-  const targets: (Target | null)[] = [];
+  const targets: HeredocFeed[] = [];
   let dir = cwd;
   segments.forEach((seg, i) => {
     const words = skipWrappers(seg.words);
@@ -193,27 +201,36 @@ function heredocTargets(text: string, cwd: string): (Target | null)[] {
     let to = cmd === "cat" || cmd === "tee" ? writer.to : undefined;
     const file = cmd === "tee" ? operands(args).find((a) => !SAFE_TARGETS.test(a)) : undefined;
     if (file) to = { file, append: args.some((a) => a === "-a" || a === "--append") };
-    for (let n = 0; n < seg.heredocs; n++) targets.push(to ? { file: resolve(dir, to.file), append: to.append } : null);
+    let kind: HeredocFeed;
+    if (to) kind = { kind: "file", to: { file: resolve(dir, to.file), append: to.append } };
+    else if (cmd === "patch" || (cmd === "git" && args[0] === "apply")) kind = { kind: "patch" };
+    else if (RUNNERS.has(cmd)) kind = { kind: "code" };
+    else kind = { kind: "other" };
+    for (let n = 0; n < seg.heredocs; n++) targets.push(kind);
   });
   return targets;
 }
 
-const PATCH = /^(diff --git |@@ |\*\*\* Begin Patch)/m;
-
-/** New test markers in the heredocs of a shell command. Commands without a heredoc count nothing. */
+/** New test markers in the heredocs of a shell command. Only heredocs that hold code count (see `HeredocFeed`); commands without a heredoc count nothing. */
 function shellTests(command: string, cwd: string): number {
   const { text, heredocs } = splitHeredocs(command);
   if (!heredocs.length) return 0;
   const targets = heredocTargets(text, cwd);
   let total = 0;
   heredocs.forEach(({ body }, i) => {
-    const to = targets[i];
+    // The tokenizer cannot see a heredoc inside `"$(...)"`; a git commit message is never code, otherwise count as before.
+    const unseen = /\bgit\b[^\n;|&]*\bcommit\b/.test(command) ? "other" : "code";
+    const to = targets[i] ?? { kind: unseen as "other" | "code" };
     let added: number;
-    if (to) added = countTests(body) - (to.append ? 0 : testsInFile(to.file));
-    else if (PATCH.test(body)) {
+    if (to.kind === "file") {
+      const f = to.to.file;
+      const inCwd = f === cwd || f.startsWith(cwd.replace(/\/+$/, "") + "/");
+      added = isTempTarget(f) && !inCwd ? 0 : countTests(body) - (to.to.append ? 0 : testsInFile(f));
+    }
+    else if (to.kind === "patch") {
       const side = (sign: string) => countTests(body.split("\n").filter((l) => l.startsWith(sign)).map((l) => l.slice(1)).join("\n"));
       added = side("+") - side("-");
-    } else added = countTests(body);
+    } else added = to.kind === "code" ? countTests(body) : 0;
     total += Math.max(0, added);
   });
   return total;
