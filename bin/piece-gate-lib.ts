@@ -307,7 +307,7 @@ const plain = (output: string) => output.replace(/\x1b\[[0-9;]*m/g, "").replace(
 
 /** What `<git common dir>/gate/*.json` holds. The test fields stay null when the run stops before the tests. */
 export interface GateRecord {
-  result: "pass" | "review" | "pass with known failures" | "fail";
+  result: "pass" | "review" | "pass with known failures" | "pass, --known-failing given, none failed" | "fail";
   check: string | null;
   reason: string | null;
   piece: string | null;
@@ -579,7 +579,8 @@ export function run(argv: string[], cwd: string, env: Env): GateResult {
     fail = e instanceof Fail ? e : new Fail("error", (e as Error).message);
   }
 
-  record.result = fail ? "fail" : a.knownFailing.length ? "pass with known failures" : changed.length ? "review" : "pass";
+  const withKnown = record.known_failures?.length ? "pass with known failures" : "pass, --known-failing given, none failed";
+  record.result = fail ? "fail" : a.knownFailing.length ? withKnown : changed.length ? "review" : "pass";
   record.check = fail?.check ?? null;
   record.reason = fail?.message ?? null;
   record.finished = new Date().toISOString();
@@ -601,6 +602,6 @@ export function run(argv: string[], cwd: string, env: Env): GateResult {
     fail ??= new Fail("record", `cannot write the record: ${(e as Error).message}`);
   }
   const code = fail ? 1 : a.knownFailing.length ? 4 : changed.length ? 3 : 0;
-  const title = fail || !a.knownFailing.length ? `GATE ${fail ? "fail" : changed.length ? "review" : "pass"} ${a.piece}` : "GATE pass with known failures";
+  const title = fail || !a.knownFailing.length ? `GATE ${fail ? "fail" : changed.length ? "review" : "pass"} ${a.piece}` : `GATE ${withKnown}`;
   return { code, stdout: report(title, warnings, changed, tests, known, path, fail), stderr: "" };
 }

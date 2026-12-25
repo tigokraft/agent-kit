@@ -12,7 +12,7 @@
 // --tests reads the output of cargo test and bun test; no count found is a failure.
 // Every pass, review and fail writes <git common dir>/gate/<time>-<piece>.json, with the test log beside it.
 // Exit codes: 0 pass, no test changed · 1 fail · 2 usage error · 3 review: all checks pass, tests changed
-//   · 4 pass with known failures (every pass with --known-failing).
+//   · 4 pass with --known-failing, whether or not one of them failed.
 import { readFileSync } from "node:fs";
 import { run } from "./piece-gate-lib.ts";
 

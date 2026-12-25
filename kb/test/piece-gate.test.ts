@@ -478,7 +478,8 @@ describe("piece-gate --suite", () => {
     expect(recordOf(r).known_failures).toEqual(["t::old"]);
     const none = suite(CARGO_OK, 0, ["t::old"]);
     expect(none.code).toBe(4);
-    expect(none.stdout).toStartWith("GATE pass with known failures");
+    expect(none.stdout.split("\n")[0]).toBe("GATE pass, --known-failing given, none failed");
+    expect(recordOf(none).result).toBe("pass, --known-failing given, none failed");
   });
 
   test("fails a known failure plus one new failure", () => {
